@@ -121,9 +121,9 @@ func _burst(p: Vector2) -> void:
 	#   ② 软光斑纵向拉伸          → 中心最亮、两头虚，读作一道细光束
 	#   ③ 一串递减软圆叠起来      → 每颗的亮芯只有直径的 1/4，叠出来是一串珠子
 	# 线才是柱。width_curve 让宽度从根到梢连续衰减，两端圆头，边上没有硬角。
-	# 柱高必须明显大于地面圈的直径，否则读作"地上鼓起一个包"而不是"喷起来"。
-	# 半径 96 的圈在地上是 192px 宽，柱高 181px 时两者接近 1:1，完全没有高度感。
-	var col_h := radius * 2.45
+	# 柱高要明显高于地面圈的直径（192px），但不能冲出屏幕：
+	# 2.45 倍半径时柱顶会顶到画面外，看着像一根激光；1.95 刚好在可视范围内收住。
+	var col_h := radius * 1.95
 	var base_w := radius * 0.92
 
 	# 三层柱：外层深糖浆定形、中层糖色发亮、内芯白热透光。
@@ -205,10 +205,6 @@ static func _jet_tex() -> Texture2D:
 			var a := exp(-d * d) * pow(v, 0.42)
 			img.set_pixel(x, y, Color(1.0, 1.0, 1.0, clampf(a, 0.0, 1.0)))
 	_tex_jet = ImageTexture.create_from_image(img)
-	img.save_png("res://shots/jettex.png")
-	var mid: float = img.get_pixel(w / 2, int(h * 0.75)).a
-	print("[JETTEX] size=", img.get_width(), "x", img.get_height(), " mid_a=", mid,
-		" top_a=", img.get_pixel(w / 2, 2).a, " bot_a=", img.get_pixel(w / 2, h - 2).a)
 	return _tex_jet
 
 
@@ -224,29 +220,32 @@ func _jet(p: Vector2, h: float, w: float, peak: float, color: Color, fade: float
 	s.offset = Vector2(-float(tx.get_width()) * 0.5, -float(tx.get_height()))
 	s.top_level = true
 	s.z_index = 43
-	s.scale = Vector2(w / float(tx.get_width()), 0.06)
+	# 初始就给满高，不依赖"从 0.06 长起来"的 scale tween。
+	# 之前那版把初始 scale.y 设 0.06，靠 tween 长到目标值；一旦 tween 没跑
+	# （或跑在错误的节点上），柱体就永远只有 5~6px 高 —— 画面上什么都没有，
+	# 但代码、贴图、z_index 全都是对的，极难排查。
+	var full := Vector2(w / float(tx.get_width()), h / float(tx.get_height()))
+	s.scale = full
 	s.modulate = color
+	s.modulate = Color(color.r, color.g, color.b, peak)
 	if additive:
 		var m := CanvasItemMaterial.new()
 		m.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
 		s.material = m
 	add_child(s)
 	s.global_position = p
-	print("[JET] h=", h, " w=", w, " scale=", s.scale, " gp=", s.global_position,
-		" off=", s.offset, " z=", s.z_index, " a=", s.modulate.a, " top=", s.top_level,
-		" tex=", tx.get_width(), "x", tx.get_height())
 
+	# 用最朴素的两段式：先并行淡出+横向摊开，再回收。
+	# 这里原本写的是 tween_property(s, "modulate:a", ...) 和 "scale:y"，
+	# 实测两条子属性路径在本项目里都没生效（alpha 恒为 0、高度恒为初始值），
+	# 表现是"代码全对、贴图有像素、画面上什么都没有"。
+	# 所以：起始值一律直接赋值，tween 只负责"变没"。
+	var rgb := Color(color.r, color.g, color.b, 0.0)
 	var t := s.create_tween()
-	t.set_parallel(true)
-	t.tween_property(s, "modulate:a", peak, 0.03)
-	t.tween_property(s, "scale:y", h / float(tx.get_height()), 0.11)\
-		.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	t.chain().set_parallel(true)
-	t.tween_property(s, "scale", Vector2(w * 1.7 / float(tx.get_width()),
-		h * 0.66 / float(tx.get_height())), fade)\
+	t.tween_property(s, "modulate", rgb, fade)
+	t.parallel().tween_property(s, "scale", Vector2(full.x * 1.32, full.y * 0.88), fade)\
 		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
-	t.tween_property(s, "modulate:a", 0.0, fade)
-	t.chain().tween_callback(s.queue_free)
+	t.tween_callback(s.queue_free)
 
 
 ## 压扁的软圆斑。additive=true 走 ADD（发光），false 走普通混合（能压暗地面）。
