@@ -28,6 +28,19 @@ const UNITS := {
 		"bar": 0.55,
 		"bob": 1.0,
 	},
+	# 精英兵：同一个贴图放大 1.35 倍 + 推成紫调。
+	# 不新画一张图是有意为之——剪影一致才让人一眼认出"这是小兵里的头目"，
+	# 换造型反而要多花一次认知成本。
+	"brute": {
+		"tex": "res://assets/units/creep_melee.png",
+		"height": 84.0,
+		"hurt_r": 19.0,
+		"push_r": 32.0,
+		"shadow": 1.45,
+		"ring": false,
+		"bar": 0.72,
+		"bob": 1.2,
+	},
 	"boss": {
 		"tex": "res://assets/units/boss.png",
 		"height": 250.0,
@@ -44,6 +57,7 @@ const UNITS := {
 const HP := {
 	"hero": 620.0,
 	"creep": 90.0,
+	"brute": 240.0,
 	"boss": 4200.0,
 }
 
@@ -51,6 +65,7 @@ const HP := {
 const SPEED := {
 	"hero": 210.0,
 	"creep": 96.0,
+	"brute": 79.0,
 	"boss": 74.0,
 }
 
@@ -62,6 +77,13 @@ const HERO_REGEN := 10.0
 const CREEP_ATK_RANGE := 64.0
 const CREEP_ATK_CD := 1.15
 const CREEP_ATK_DMG := 8.0
+
+# 敌人攻击参数按兵种分开。精英兵慢、够不到这么远没意义，所以射程给大一点，
+# 但出手更慢——玩家有 1.45 秒可以撤，而不是被连续贴脸按死。
+const ENEMY_ATK := {
+	"creep": {"range": 64.0, "cd": 1.15, "dmg": 9.0},
+	"brute": {"range": 74.0, "cd": 1.45, "dmg": 19.0},
+}
 
 # ---------------------------------------------------------------- 技能
 # cd    : 冷却（秒）
@@ -95,6 +117,27 @@ const RESPAWN := 3.0
 # 所以罐子不能设得太小，否则买装备等于自杀；也不能太大，否则一局拖太久。
 const VAT_CAP := 18
 const CANDY_CREEP := 1
+const CANDY_BRUTE := 2
 const CANDY_BOSS := 8
 # 击杀后糖在地上停留多久再被"自动捡起"（0 = 立刻到手，不做掉落物）
 const CANDY_DROP := 0.0
+
+
+# ---------------------------------------------------------------- 难度曲线
+# 不设曲线的话，"罐子还差 10 颗"和"罐子还差 2 颗"打起来一模一样，
+# 后半局就变成了无风险重复劳动。这里用纯时间驱动（不看玩家表现），
+# 因为时间压力才是"要不要先买装备"这个决策的真正代价。
+const TIER_EVERY := 28.0        # 每隔多少秒涨一档
+const TIER_MAX := 6
+const TIER_HP_STEP := 0.20      # 每档小兵血量 +20%
+const TIER_CAP_STEP := 2        # 每档同屏上限 +2
+const ALIVE_CAP_BASE := 8
+const ALIVE_CAP_MAX := 14
+const ELITE_FROM_TIER := 2      # 第二档开始出精英兵
+const ELITE_CHANCE := 0.18
+const ELITE_CHANCE_STEP := 0.10
+const ELITE_CHANCE_MAX := 0.55
+
+# 复活次数：给 3 次。无限复活等于没有失败条件，
+# 玩家就敢拿脸去顶石像的咆哮，那所有走位设计都白做了。
+const REVIVES := 3

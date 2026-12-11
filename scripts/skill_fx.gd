@@ -456,7 +456,7 @@ static func _burst_howl(parent: Node, p: Vector2, d: Vector2, color: Color) -> v
 	parent.add_child(parts)
 	parts.global_position = p + Vector2(0, -30)
 	parts.emitting = true
-	parts.finished.connect(parts.queue_free)
+	Fx.auto_free(parts, parts.lifetime + 0.30)
 
 	# 脚下只留一层薄霾。上一版两团 33px 的褐云把角色糊成泥人，
 	# 而弧线是 z=62、尘是 z=-50，叠起来就是"人站在雾里"。

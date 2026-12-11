@@ -19,6 +19,18 @@ static func _dot_texture() -> Texture2D:
 	_cached_texture = gt
 	return _cached_texture
 
+## 统一回收一次性粒子。
+##
+## 踩过的坑：原本靠 `p.finished.connect(p.queue_free)`，看起来很对，实测根本不发——
+## 8 秒时场上 80 个 GPUParticles2D，30 秒涨到 278 个，每秒漏 11 个，
+## 一局五分钟就是三千个节点，iOS 上必然掉帧直到被杀。
+## 用定长 tween 回收：行为完全确定，成本只有一条 tween。
+static func auto_free(n: Node, life: float) -> void:
+	var t := n.create_tween()
+	t.tween_interval(maxf(life, 0.05))
+	t.tween_callback(n.queue_free)
+
+
 static func _fade(pm: ParticleProcessMaterial) -> void:
 	var g := Gradient.new()
 	g.set_color(0, Color(1, 1, 1, 1))
@@ -53,7 +65,7 @@ static func burst(parent: Node, pos: Vector2, color: Color, count: int = 18, pow
 	p.z_index = 60
 	parent.add_child(p)
 	p.emitting = true
-	p.finished.connect(p.queue_free)
+	auto_free(p, p.lifetime + 0.30)
 
 static func ring(parent: Node, pos: Vector2, color: Color, radius: float = 120.0, dur: float = 0.35) -> void:
 	var line := Line2D.new()
@@ -97,7 +109,7 @@ static func spark(parent: Node, pos: Vector2, dir: Vector2, color: Color) -> voi
 	p.z_index = 60
 	parent.add_child(p)
 	p.emitting = true
-	p.finished.connect(p.queue_free)
+	auto_free(p, p.lifetime + 0.30)
 
 static func smoke(parent: Node, pos: Vector2, color: Color, radius: float = 40.0,
 		z: int = -50) -> void:
@@ -131,7 +143,7 @@ static func smoke(parent: Node, pos: Vector2, color: Color, radius: float = 40.0
 	p.z_index = z
 	parent.add_child(p)
 	p.emitting = true
-	p.finished.connect(p.queue_free)
+	auto_free(p, p.lifetime + 0.30)
 
 static func step(parent: Node, pos: Vector2, size: float) -> void:
 	# 落脚扬尘：一个软光斑放大淡出。
@@ -178,7 +190,7 @@ static func pickup(parent: Node, pos: Vector2, color: Color) -> void:
 	p.z_index = 60
 	parent.add_child(p)
 	p.emitting = true
-	p.finished.connect(p.queue_free)
+	auto_free(p, p.lifetime + 0.30)
 
 static func nova(parent: Node, pos: Vector2, color: Color, radius: float = 160.0) -> void:
 	# 快速扩张亮环
@@ -223,4 +235,4 @@ static func nova(parent: Node, pos: Vector2, color: Color, radius: float = 160.0
 	p.z_index = 60
 	parent.add_child(p)
 	p.emitting = true
-	p.finished.connect(p.queue_free)
+	auto_free(p, p.lifetime + 0.30)

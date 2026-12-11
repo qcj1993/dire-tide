@@ -62,12 +62,22 @@ var _gear: Array = []
 var _gear_stats := {}
 var _boss_rage := false
 
+# ---- 局内进度 / 结算 ----
+var _tier := 1
+var _lives := 3
+var _elapsed := 0.0
+var _result := 0                 # 0=进行中 1=胜 2=负
+var _res_stats: Dictionary = {}
+var _res_btn := Rect2()
+var _res_t := 0.0                # 结算面板入场动画进度 0→1
+
 # ---- 视觉层 ----
 var _joy_layer: Control
 var _btn_layer: Control
 var _hp_layer: Control
 var _boss_layer: Control
 var _shop_layer: Control
+var _result_layer: Control
 var _flash_rect: TextureRect
 
 const C_PANEL := Color(0.075, 0.065, 0.052, 0.74)
@@ -105,6 +115,9 @@ func _ready() -> void:
 	# 糖铺画在最上层：它盖住技能键时必须能接到点击，否则点卡片会顺手放技能
 	_shop_layer = _add_layer()
 	_shop_layer.draw.connect(_draw_shop)
+	# 结算卡必须压在所有层之上（含商店），否则赢了还能看见技能键在闪
+	_result_layer = _add_layer()
+	_result_layer.draw.connect(_draw_result)
 
 	# CanvasLayer 收不到 NOTIFICATION_RESIZED，用 viewport 的 size_changed
 	var vp := get_viewport()
@@ -241,6 +254,12 @@ func _input(event: InputEvent) -> void:
 
 
 func _press(idx: int, pos: Vector2) -> void:
+	# 结算卡开着就只认那一个按钮，其他一律吃掉。
+	# 不能只"忽略"——手指落在技能键上仍会触发放技能，赢了还在打空气。
+	if _result != 0:
+		if _res_t > 0.99 and _result_btn_rect().has_point(pos):
+			_restart()
+		return
 	# 糖铺按钮永远优先：它在右上角，和摇杆、技能键都不重叠
 	if pos.distance_to(_shop_btn_c) <= _shop_btn_r * 1.30:
 		open_shop(not _shop_open)
@@ -383,6 +402,37 @@ func feedback_hit() -> void:
 	, 1.0, 0.0, 0.32).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 
 
+func set_progress(tier: int, lives: int, elapsed: float) -> void:
+	# 每帧都会被调用，所以只在真的变了才重绘，别把 60fps 变成 60 次全层重画
+	if tier == _tier and lives == _lives and absf(elapsed - _elapsed) < 0.5:
+		_elapsed = elapsed
+		return
+	_tier = tier
+	_lives = lives
+	_elapsed = elapsed
+	_hp_layer.queue_redraw()
+
+
+func show_result(win: bool, stats: Dictionary) -> void:
+	_result = 1 if win else 2
+	_res_stats = stats
+	_res_t = 0.0
+	open_shop(false)
+	_result_layer.queue_redraw()
+	var t := create_tween()
+	t.tween_method(func(v: float) -> void:
+		_res_t = v
+		_result_layer.queue_redraw()
+	, 0.0, 1.0, 0.42).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+
+
+func _restart() -> void:
+	# 重开前必须把时间倍率拉回来：结算时的 0.35 倍慢动作如果漏了，
+	# 下一局会一直像在糖浆里走路，而且没人会觉得是 bug、只会觉得"卡"
+	Engine.time_scale = 1.0
+	get_tree().reload_current_scene()
+
+
 func _process(delta: float) -> void:
 	# 冷却走完要把按钮还原（外部只在变化时调用不够，扇形要连续缩）
 	var dirty := false
@@ -391,6 +441,9 @@ func _process(delta: float) -> void:
 			dirty = true
 	if dirty:
 		_btn_layer.queue_redraw()
+	# 结算卡上的按钮有呼吸描边，必须逐帧重画
+	if _result != 0:
+		_result_layer.queue_redraw()
 
 
 # ---------------------------------------------------------------- 绘制：摇杆
@@ -579,6 +632,32 @@ func _draw_hp() -> void:
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(C_TEXT.r, C_TEXT.g, C_TEXT.b, 0.92))
 	_hp_layer.draw_string(f, Vector2(bx, y - 6.0), "复仇之魂", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, C_WARM)
 
+	# ---- 波次 / 计时：右对齐在名字那一行 ----
+	# 放这里是因为它和"复仇之魂"共用一条基线，读起来是一行状态栏而不是两块 UI。
+	var mm := int(_elapsed) / 60
+	var ss := int(_elapsed) % 60
+	var meta := "第 %d 波  %d:%02d" % [_tier, mm, ss]
+	var mw := f.get_string_size(meta, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
+	var mcol := Color(1.0, 0.62, 0.42, 0.92) if _tier >= 4 else Color(C_TEXT.r, C_TEXT.g,
+		C_TEXT.b, 0.66)
+	_hp_layer.draw_string(f, Vector2(bx + bar_w - mw, y - 6.0), meta,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 12, mcol)
+
+	# ---- 糖心：剩余复活次数 ----
+	# 画成三颗糖滴而不是"x3"文字：这是本局唯一的失败资源，
+	# 必须在下血警告时被一眼看到，数字在这种场合太安静了。
+	for i in Balance.REVIVES:
+		var hx := bx + bar_w - 9.0 - float(i) * 15.0
+		var hy := y + bar_h + 11.0
+		var live := i < _lives
+		var hc := Color(1.0, 0.56, 0.32, 0.95) if live else Color(0.36, 0.28, 0.24, 0.85)
+		_hp_layer.draw_circle(Vector2(hx, hy), 4.6, hc)
+		_hp_layer.draw_colored_polygon(PackedVector2Array([
+			Vector2(hx - 3.4, hy - 3.0), Vector2(hx + 3.4, hy - 3.0), Vector2(hx, hy - 8.6),
+		]), hc)
+		if live:
+			_hp_layer.draw_circle(Vector2(hx - 1.4, hy - 1.2), 1.3, Color(1, 0.94, 0.84, 0.85))
+
 	# ---- 夜宴进度：一条细长条 + 糖数 ----
 	# 标签跟进度条并排，不要上下叠（上一版"夜宴"正好压在 578/620 那行上）
 	var vy := y + bar_h + 32.0
@@ -759,6 +838,89 @@ func _draw_shop() -> void:
 				HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(1.0, 0.82, 0.48, dim))
 
 	# 底部不再放提示文字：面板已经排满，多一行小字只会和最后一张卡片压在一起
+
+
+# ---------------------------------------------------------------- 结算卡
+## 一局打完必须有一个"停住"的画面。只弹一行横幅然后世界继续转，
+## 玩家的第一反应不是"我赢了"，而是"是不是还有什么没触发"。
+func _result_btn_rect() -> Rect2:
+	var cw := minf(_w * 0.52, 430.0)
+	var ch := 336.0
+	var c := Vector2(_w * 0.5, _h * 0.5)
+	var x := c.x - cw * 0.5
+	var y := c.y - ch * 0.5
+	return Rect2(x + 34.0, y + ch - 74.0, cw - 68.0, 46.0)
+
+
+func _draw_result() -> void:
+	if _result == 0 or _res_t <= 0.001:
+		return
+	var f := ThemeDB.fallback_font
+	var a := clampf(_res_t, 0.0, 1.0)
+	# 入场：整张卡从下方 26px 往上浮，同时淡入。只淡入会显得"糊上来"
+	var rise := (1.0 - a) * 26.0
+
+	_result_layer.draw_rect(Rect2(0, 0, _w, _h), Color(0.02, 0.018, 0.016, 0.74 * a))
+
+	var win := _result == 1
+	var cw := minf(_w * 0.52, 430.0)
+	var ch := 336.0
+	var c := Vector2(_w * 0.5, _h * 0.5 + rise)
+	var card := Rect2(c.x - cw * 0.5, c.y - ch * 0.5, cw, ch)
+
+	# 卡片：亚光深底 + 双线琥珀边 + 顶部一条高光线
+	_result_layer.draw_rect(card, Color(0.085, 0.072, 0.056, 0.96 * a))
+	_result_layer.draw_rect(card, Color(C_EDGE.r, C_EDGE.g, C_EDGE.b, 0.95 * a), false, 2.0)
+	_result_layer.draw_rect(card.grow(-7.0), Color(C_EDGE_DIM.r, C_EDGE_DIM.g, C_EDGE_DIM.b,
+		0.55 * a), false, 1.2)
+	_result_layer.draw_line(Vector2(card.position.x + 12.0, card.position.y + 2.0),
+		Vector2(card.end.x - 12.0, card.position.y + 2.0),
+		Color(1.0, 0.90, 0.66, 0.30 * a), 1.4)
+
+	var title := "夜宴开席" if win else "糖心耗尽"
+	var tcol := Color(1.0, 0.84, 0.44, a) if win else Color(0.92, 0.36, 0.30, a)
+	var tw := f.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, 34).x
+	_result_layer.draw_string(f, Vector2(c.x - tw * 0.5 + 1.5, card.position.y + 62.0 + 1.5),
+		title, HORIZONTAL_ALIGNMENT_LEFT, -1, 34, Color(0, 0, 0, 0.55 * a))
+	_result_layer.draw_string(f, Vector2(c.x - tw * 0.5, card.position.y + 62.0), title,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 34, tcol)
+
+	var sub := "糖罐已满，夜魇的宾客入席" if win else "三枚糖心燃尽，夜魇收走了你"
+	var sw := f.get_string_size(sub, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
+	_result_layer.draw_string(f, Vector2(c.x - sw * 0.5, card.position.y + 88.0), sub,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(C_TEXT.r, C_TEXT.g, C_TEXT.b, 0.66 * a))
+
+	# 分隔线：把标题区和数据区切开，否则四行数字会读成标题的附注
+	_result_layer.draw_line(Vector2(card.position.x + 30.0, card.position.y + 106.0),
+		Vector2(card.end.x - 30.0, card.position.y + 106.0),
+		Color(C_EDGE_DIM.r, C_EDGE_DIM.g, C_EDGE_DIM.b, 0.45 * a), 1.0)
+
+	var rows := [
+		["用时", String(_res_stats.get("time", "0:00"))],
+		["击杀", "%d" % int(_res_stats.get("kills", 0))],
+		["存入夜宴", "%d 颗" % int(_res_stats.get("candy", 0))],
+		["装备", "%d / %d" % [int(_res_stats.get("gear", 0)), Items.MAX_SLOTS]],
+	]
+	var ry := card.position.y + 136.0
+	for i in rows.size():
+		var y := ry + float(i) * 30.0
+		_result_layer.draw_string(f, Vector2(card.position.x + 44.0, y), String(rows[i][0]),
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(C_TEXT.r, C_TEXT.g, C_TEXT.b, 0.62 * a))
+		var v: String = String(rows[i][1])
+		var vw := f.get_string_size(v, HORIZONTAL_ALIGNMENT_LEFT, -1, 17).x
+		_result_layer.draw_string(f, Vector2(card.end.x - 44.0 - vw, y), v,
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 17, Color(1.0, 0.86, 0.56, 0.95 * a))
+
+	# 再来一局
+	var btn := _result_btn_rect()
+	btn.position.y += rise
+	var hot := 0.5 + 0.5 * sin(Time.get_ticks_msec() * 0.004)
+	_result_layer.draw_rect(btn, Color(0.30, 0.22, 0.10, 0.85 * a))
+	_result_layer.draw_rect(btn, Color(1.0, 0.80, 0.42, (0.55 + 0.35 * hot) * a), false, 1.8)
+	var bt := "再来一局"
+	var bw := f.get_string_size(bt, HORIZONTAL_ALIGNMENT_LEFT, -1, 17).x
+	_result_layer.draw_string(f, Vector2(btn.get_center().x - bw * 0.5, btn.position.y + 30.0),
+		bt, HORIZONTAL_ALIGNMENT_LEFT, -1, 17, Color(1.0, 0.90, 0.66, a))
 
 
 # ---------------------------------------------------------------- 受击红晕

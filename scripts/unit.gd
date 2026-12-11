@@ -112,6 +112,13 @@ func _build() -> void:
 		mat.set_shader_parameter("rim_strength", 0.34)
 		mat.set_shader_parameter("rim_width", 4.0)
 		mat.set_shader_parameter("foot_floor", 0.18)
+	elif kind == "brute":
+		# 精英兵给一圈偏紫的轮廓光：在满是暖黄小兵的场子里，
+		# 紫色是唯一没人用过的高亮色，扫一眼就能挑出来先打。
+		mat.set_shader_parameter("rim_color", Color(0.86, 0.58, 1.0))
+		mat.set_shader_parameter("rim_strength", 0.42)
+		mat.set_shader_parameter("rim_width", 3.4)
+		mat.set_shader_parameter("foot_floor", 0.16)
 	else:
 		mat.set_shader_parameter("rim_color", Color(0.74, 0.90, 0.78))
 		mat.set_shader_parameter("rim_strength", 0.24)
@@ -122,15 +129,22 @@ func _build() -> void:
 	add_child(_sprite)
 
 	# 队伍色调：主角保持原色，敌人整体推成"脏黄/褐"，跟主角的冷绿拉开。
-	# 改不了贴图，就改 modulate —— 这是最便宜也最有效的一招：
-	# 玩家扫一眼就能分清"我"和"怪"，比任何 UI 都直接。
+	# 注意：这里必须喂 uniform，不能写 _sprite.modulate ——
+	# 着色器结尾把 COLOR 整个覆盖，modulate 会被吃掉（之前一直是白设的）。
 	if kind == "creep":
 		_tint = Color(1.45, 0.78, 0.62)
+	elif kind == "brute":
+		# 精英兵要的是"紫"，不是"暗"。
+		# 贴图本身是绿的，乘一个紫色调（R/B 高、G 低）才压得下去；
+		# 之前给 (1.05,0.70,1.42) 出来是橄榄色——因为绿通道没降够，
+		# 视觉上只是"一件更脏的绿衣服"，完全起不到优先目标的作用。
+		_tint = Color(1.45, 0.48, 1.72)
 	elif kind == "boss":
 		_tint = Color(1.20, 0.92, 0.84)
 	else:
 		_tint = Color(1.0, 1.0, 1.0)
-	_sprite.modulate = _tint
+	mat.set_shader_parameter("tint", _tint)
+	_sprite.modulate = Color(1, 1, 1, 1)
 
 	# 主角头顶的玩家标记：一个缓慢上下浮动的金色尖角
 	if kind == "hero":

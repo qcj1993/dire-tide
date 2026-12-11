@@ -38,6 +38,11 @@ uniform float strength : hint_range(0.0, 1.0) = 0.85;
 // 光源方向（屏幕空间，指向光源）。默认左上，和场上那几盏暖灯一致
 uniform vec2 light_dir = vec2(-0.55, -0.85);
 uniform vec4 rim_color : source_color = vec4(1.0, 0.86, 0.62, 1.0);
+// 队伍色调。必须走 uniform 而不是 Sprite2D.modulate：
+// 本着色器最后一句是 COLOR = outc，等于把 modulate 整条链冲掉，
+// 所以 _sprite.modulate 在这里从来就没起过作用（敌人和主角一直同色，只是没人发现）。
+// 允许 >1：贴图是绿的，要压成紫就得把绿通道乘到 0.4 并抬蓝。
+uniform vec3 tint = vec3(1.0, 1.0, 1.0);
 uniform float rim_width : hint_range(0.0, 12.0) = 3.2;
 uniform float rim_strength : hint_range(0.0, 1.5) = 0.0;
 uniform float foot_floor : hint_range(-0.5, 1.0) = 0.0;
@@ -82,6 +87,7 @@ void fragment() {
 		outc = vec4(0.0);
 	} else {
 		vec4 c = texture(TEXTURE, wuv);
+		c.rgb *= tint;
 		outc = c;
 
 		if (c.a < 0.10) {

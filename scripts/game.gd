@@ -52,6 +52,14 @@ var _dep_t := 0.0
 var _won := false
 const VAT_RANGE := 132.0     # 存糖的作用半径
 
+# ---- 局内进度 ----
+# 胜负必须有"代价"：只有罐子满算赢、糖心用光算输，那一颗糖的取舍才成立。
+var _elapsed := 0.0
+var _kills := 0
+var _revives := Balance.REVIVES
+var _tier := 1
+var _result := 0             # 0=进行中 1=夜间开席（胜） 2=糖心耗尽（负）
+
 # ---- 装备 ----
 # 装备不是"面板上的数字"，是"角色身上多出来的东西"：
 # 每一件都在 GearFx 里有对应的常驻表现，弹道/命中/攻速都跟着变。
@@ -61,6 +69,10 @@ var _gear_fx: GearFx
 var _shop_demo := false
 var _die_demo := -1.0        # >0 时倒计时，到点把主角打死（截图验倒地用）
 var _rage_demo := false
+var _win_demo := -1.0
+var _lose_demo := -1.0
+var _elite_demo := false
+var _restart_demo := -1.0
 
 
 func _ready() -> void:
@@ -112,6 +124,26 @@ func _ready() -> void:
 			# 正常游玩不会走这条路。
 			var parts := a.split("=")
 			_vat_demo = 0.0 if parts.size() < 2 else float(parts[1])
+		elif a == "--win":
+			# 验收用：2.2s 后直接结算成"开席"，截结算卡
+			_win_demo = 2.2
+		elif a == "--lose":
+			# 验收用：把糖心压到 1 再挨一次致命伤，走真实的失败分支而不是伪造面板
+			_revives = 1
+			_lose_demo = 2.2
+		elif a == "--elite":
+			# 验收用：在主角旁边固定放两只精英兵 + 两只小兵，
+			# 用来确认"紫调 + 放大"这套区分在真实场景里真的看得出来
+			_elite_demo = true
+		elif a == "--restart":
+			# 验收用：3.6s 后走一遍"再来一局"，确认场景真的重开了、
+			# 而且时间倍率被拉回 1.0（漏了这一步下一局会像在糖浆里走路）
+			_restart_demo = 3.6
+		elif a.begins_with("--tier"):
+			# 验收用：直接把时钟拨到第 N 波，看精英兵和加压提示
+			var parts2 := a.split("=")
+			if parts2.size() > 1:
+				_elapsed = Balance.TIER_EVERY * (float(parts2[1]) - 1.0) + 0.1
 	if _vat_demo >= 0.0 and _vats.size() > 0:
 		var v0: Node2D = _vats[0]
 		hero.position = v0.global_position + Vector2(58, 74)
@@ -130,6 +162,22 @@ func _ready() -> void:
 		boss._bar.queue_redraw()
 	if _shop_demo and hud != null:
 		hud.open_shop(true)
+	if _elite_demo:
+		# 左边小兵、右边精英：同一个画面里对比，才能判断"区分度"到底够不够
+		for i in 2:
+			var b := Unit.new()
+			b.setup("brute", 1)
+			b.position = hero.position + Vector2(118.0 + float(i) * 86.0,
+				-36.0 + float(i) * 74.0)
+			entities.add_child(b)
+			creeps.append(b)
+		for i in 2:
+			var c2 := Unit.new()
+			c2.setup("creep", 1)
+			c2.position = hero.position + Vector2(-132.0 - float(i) * 78.0,
+				44.0 + float(i) * 58.0)
+			entities.add_child(c2)
+			creeps.append(c2)
 	print("[WORLD] v0.2 units=", 1 + creeps.size() + 1, " proj=", _proj != null,
 		" gear=", _owned)
 
@@ -169,6 +217,7 @@ func buy(id: String) -> bool:
 	if hero == null or hero.dead:
 		return false
 	if _owned.size() >= Items.MAX_SLOTS:
+		Sfx.play("deny", -8.0)
 		if hud != null:
 			hud.show_banner("装备栏已满")
 		return false
@@ -177,12 +226,14 @@ func buy(id: String) -> bool:
 		return false
 	var cost := int(it["cost"])
 	if _candy < cost:
+		Sfx.play("deny", -8.0)
 		if hud != null:
 			hud.show_banner("糖不够（需 %d）" % cost)
 		return false
 	_candy -= cost
 	_owned.append(id)
 	_recalc_stats()
+	Sfx.play("buy", -4.0)
 	# 买到的瞬间必须有反馈：脚下的环 + 身上炸开的糖屑 + 震一下
 	var col: Color = it["color"]
 	Fx.ring(self, hero.position, col, 88.0, 0.52)
@@ -399,6 +450,7 @@ func _on_boss_enraged() -> void:
 		hud.feedback_hit()
 		hud.set_boss_enraged()
 		hud.show_banner("石像狂暴了")
+	Sfx.play("roar", -2.0)
 
 
 func _add_hero_light(u: Unit) -> void:
@@ -463,6 +515,7 @@ func _build_arena() -> void:
 
 func _on_geyser(pos: Vector2, radius: float, dmg: float) -> void:
 	_shake = maxf(_shake, 0.55)
+	Sfx.play_var("geyser", -9.0, 0.06)
 	# 判定用椭圆：地面是压扁透视的，用正圆判会让"看起来已经出来"的位置照样挨打
 	var d := hero.position - pos
 	var flat := Vector2(d.x, d.y / 0.55)
@@ -513,6 +566,8 @@ func _cast_skill(kind: String) -> void:
 	hero.swing(0.85)
 	SkillFx.cast(self, kind, hero.position, dir, s["color"])
 	_shake = maxf(_shake, 0.55 if kind != "shield" else 0.25)
+	# 蓄力音跟着前摇走；落石的实际撞击声在 _aoe 里补，才和判定同帧
+	Sfx.play("nova" if kind == "nova" else ("stone" if kind == "stone" else "shield"), -3.0)
 
 	if kind == "shield":
 		_shield_t = float(s["dur"])
@@ -552,8 +607,12 @@ func _on_kill(u: Unit) -> void:
 	Fx.burst(self, top, Color(1.0, 0.60, 0.26), 26, 330.0)
 	Fx.ring(self, u.position, Color(1.0, 0.66, 0.30), 88.0, 0.46)
 	creeps.erase(u)
-	# Boss 是全场最大的糖矿：不靠它，玩家很难在 18 颗的罐子前凑出装备钱
-	_candy += Balance.CANDY_BOSS if u == boss else Balance.CANDY_CREEP
+	_kills += 1
+	# Boss 是全场最大的糖矿：不靠它，玩家很难在 18 颗的罐子前凑出装备钱。
+	# 精英兵给 2 颗——它血厚、打得疼，值这个价，也让"先清精英"成为一个主动选择。
+	_candy += Balance.CANDY_BOSS if u == boss else (
+		Balance.CANDY_BRUTE if u.kind == "brute" else Balance.CANDY_CREEP)
+	Sfx.play_var("kill", -10.0, 0.10)
 	u.die()
 	if u == boss:
 		# Boss 不销毁：留尸体当"已击杀"的地标
@@ -580,15 +639,22 @@ func _damage_hero(amount: float, from: Vector2) -> void:
 	hero.knock(hero.position - from, 9.0)
 	DmgText.pop(self, hero.position + Vector2(0, -float(hero.def["height"]) * 1.02),
 		int(dmg), false, Color(1.0, 0.42, 0.32))
+	Sfx.play_var("hurt", -5.0, 0.05)
 	if hud != null:
 		hud.feedback_hit()
 	if killed:
-		_dead_t = Balance.RESPAWN
 		hero.die()
 		# 不再整体压暗：倒地这个动作本身就是"死了"的信号，
 		# 再叠一层 38% 透明度只会让人觉得"模型丢了"
 		Fx.burst(self, hero.position + Vector2(0, -40), Color(0.9, 0.3, 0.2), 24, 300.0)
 		_joy = Vector2.ZERO
+		_hero_vel = Vector2.ZERO
+		_revives = maxi(0, _revives - 1)
+		if _revives > 0:
+			_dead_t = Balance.RESPAWN
+		else:
+			# 糖心耗尽 = 这局结束。不给无限复活，倒地的分量才立得住
+			_finish(false)
 
 
 func _revive() -> void:
@@ -599,34 +665,66 @@ func _revive() -> void:
 	_invuln = 1.2
 	Fx.ring(self, hero.position, Color(0.55, 0.95, 0.55), 96.0, 0.5)
 	Fx.burst(self, hero.position + Vector2(0, -40), Color(0.6, 1.0, 0.6), 18, 200.0)
+	Sfx.play("shield", -10.0, 1.15)
 
 
 # ---------------------------------------------------------------- 刷怪
 func _spawn_wave() -> void:
+	var cap := mini(Balance.ALIVE_CAP_BASE + Balance.TIER_CAP_STEP * (_tier - 1),
+		Balance.ALIVE_CAP_MAX)
 	var alive := 0
 	for c in creeps:
 		if not c.dead:
 			alive += 1
-	if alive >= 8:
+	if alive >= cap:
 		return
-	for i in randi_range(2, 3):
+	var n := randi_range(2, 3) + int(floor(float(_tier - 1) * 0.5))
+	n = mini(n, cap - alive)
+	for i in n:
+		# 精英兵的出现概率随档位爬升，但永远留一部分普通兵：
+		# 全场都是精英等于没有精英，节奏也没了。
+		var elite := _tier >= Balance.ELITE_FROM_TIER and randf() < elite_chance()
+		var kind := "brute" if elite else "creep"
+		var c := Unit.new()
+		c.setup(kind, 1)
+		# 血量和伤害按档位滚雪球，但成长是线性的：
+		# 指数成长到第 4 档玩家就会觉得"突然打不动"，那是数值暴力不是难度
+		var grow := 1.0 + Balance.TIER_HP_STEP * float(_tier - 1)
+		c.max_hp = float(Balance.HP[kind]) * grow
+		c.hp = c.max_hp
 		var a := randf() * TAU
 		var r := randf_range(520.0, 700.0)
 		var p := hero.position + Vector2(cos(a), sin(a) * 0.62) * r
 		p.x = clampf(p.x, 90.0, WORLD.x - 90.0)
 		p.y = clampf(p.y, 90.0, WORLD.y - 90.0)
-		var c := Unit.new()
-		c.setup("creep", 1)
 		c.position = p
 		entities.add_child(c)
 		creeps.append(c)
-		Fx.burst(self, p, Color(0.50, 0.72, 0.32), 9, 150.0)
+		if elite:
+			Fx.burst(self, p + Vector2(0, -40), Color(0.82, 0.54, 1.0), 14, 190.0)
+		else:
+			Fx.burst(self, p, Color(0.50, 0.72, 0.32), 9, 150.0)
+
+
+func elite_chance() -> float:
+	var k := _tier - Balance.ELITE_FROM_TIER
+	return minf(Balance.ELITE_CHANCE + Balance.ELITE_CHANCE_STEP * float(k),
+		Balance.ELITE_CHANCE_MAX)
 
 
 # ---------------------------------------------------------------- 主循环
 func _process(delta: float) -> void:
 	if hero == null:
 		return
+
+	# 局内时间与难度档位：结算之后就不再推进，
+	# 否则慢动作那 1.5 秒会把"用时"和档位继续往上算，结算数字是错的。
+	if _result == 0:
+		_elapsed += delta
+		var want_tier := mini(1 + int(_elapsed / Balance.TIER_EVERY), Balance.TIER_MAX)
+		if want_tier > _tier:
+			_tier = want_tier
+			_on_tier_up()
 
 	# 计时器
 	for k: String in _cd.keys():
@@ -643,6 +741,22 @@ func _process(delta: float) -> void:
 		if _die_demo <= 0.0 and not hero.dead:
 			_damage_hero(99999.0, hero.position + Vector2(140.0, 20.0))
 
+	if _win_demo > 0.0:
+		_win_demo -= delta
+		if _win_demo <= 0.0 and _result == 0:
+			_vat_fill = 1.0
+			_finish(true)
+	if _lose_demo > 0.0:
+		_lose_demo -= delta
+		if _lose_demo <= 0.0 and _result == 0 and not hero.dead:
+			_damage_hero(99999.0, hero.position + Vector2(140.0, 20.0))
+	if _restart_demo > 0.0:
+		# 慢动作期间 delta 是缩小的，所以这个倒计时用真实时间才准
+		_restart_demo -= delta / maxf(Engine.time_scale, 0.01)
+		if _restart_demo <= 0.0 and hud != null:
+			print("[RESTART] 场景重开，time_scale 复位前=", Engine.time_scale)
+			hud._restart()
+
 	if _auto:
 		_auto_t -= delta
 		if _auto_t <= 0.0:
@@ -658,16 +772,18 @@ func _process(delta: float) -> void:
 	_vat_step(delta)
 
 	# 刷怪
-	_wave_t -= delta
-	if _wave_t <= 0.0:
-		_wave_t = 4.6
-		_spawn_wave()
+	if _result == 0:
+		_wave_t -= delta
+		if _wave_t <= 0.0:
+			_wave_t = 4.6 - 0.25 * float(_tier - 1)
+			_spawn_wave()
 
 	if hero.dead:
-		_dead_t -= delta
-		if _dead_t <= 0.0:
-			_revive()
-	else:
+		if _result == 0:
+			_dead_t -= delta
+			if _dead_t <= 0.0:
+				_revive()
+	elif _result == 0:
 		_hero_step(delta)
 		_creep_step(delta)
 
@@ -719,31 +835,33 @@ func _creep_step(delta: float) -> void:
 	for c in creeps:
 		if c.dead:
 			continue
+		var ap: Dictionary = Balance.ENEMY_ATK.get(c.kind, Balance.ENEMY_ATK["creep"])
+		var reach := float(ap["range"])
 		var away := c.position - hero.position
 		if away.length() < 1.0:
 			away = Vector2.RIGHT
 		var hold := hero.position + away.normalized() * 72.0
 		c.face_to(hero.position.x - c.position.x)
 		var dd := c.position.distance_to(hero.position)
-		if c.position.distance_to(hold) > 5.0 and dd > Balance.CREEP_ATK_RANGE:
+		if c.position.distance_to(hold) > 5.0 and dd > reach:
 			# 走速度而不是 move_toward：直接改位置等于零转向半径，
 			# 每一帧都在硬拐，看起来就是"贴图沿折线滑行"。
 			var cv: Vector2 = c.get_meta("vel", Vector2.ZERO)
 			var want_dir: Vector2 = (hold - c.position).normalized()
-			cv = cv.lerp(want_dir * float(Balance.SPEED["creep"]), clampf(delta * 6.5, 0.0, 1.0))
+			cv = cv.lerp(want_dir * float(Balance.SPEED[c.kind]), clampf(delta * 6.5, 0.0, 1.0))
 			c.set_meta("vel", cv)
 			c.position += cv * delta
 		else:
 			c.set_meta("atk", float(c.get_meta("atk", 0.0)) - delta)
-			if float(c.get_meta("atk")) <= 0.0 and dd <= Balance.CREEP_ATK_RANGE:
-				c.set_meta("atk", Balance.CREEP_ATK_CD)
+			if float(c.get_meta("atk")) <= 0.0 and dd <= reach:
+				c.set_meta("atk", float(ap["cd"]))
 				c.swing(0.65)
-				_damage_hero(Balance.CREEP_ATK_DMG, c.position)
+				_damage_hero(float(ap["dmg"]) * (1.0 + 0.12 * float(_tier - 1)), c.position)
 
 
 func _vat_step(delta: float) -> void:
 	# 走到糖罐边上就自动存糖：不要求精确点击，手机上"点一下"永远是错的交互
-	if hero.dead or _candy <= 0:
+	if hero.dead or _candy <= 0 or _result != 0:
 		return
 	for v in _vats:
 		if not is_instance_valid(v):
@@ -756,17 +874,59 @@ func _vat_step(delta: float) -> void:
 			_candy -= 1
 			_vat_fill = minf(1.0, _vat_fill + 1.0 / float(Balance.VAT_CAP))
 			Fx.pickup(self, hero.position + Vector2(0, -24), Color(1.0, 0.74, 0.30))
+			Sfx.play_var("deposit", -12.0, 0.10)
 			for vv in _vats:
 				if is_instance_valid(vv):
 					vv.set("fill", _vat_fill)
 					vv.queue_redraw()
-			if _vat_fill >= 1.0 and not _won:
+			if _vat_fill >= 1.0 and _result == 0:
 				_won = true
-				if hud != null:
-					hud.show_banner("夜宴已满 · 开席！")
 				_shake = 1.0
 				Fx.ring(self, hero.position, Color(1.0, 0.78, 0.32), 260.0, 0.8)
+				_finish(true)
 		break
+
+
+# ---------------------------------------------------------------- 收尾
+func _on_tier_up() -> void:
+	# 涨档要有明确的"加压"信号：屏幕轻震 + 一条横幅 + 一声闷响。
+	# 不做提示的话，玩家只会觉得"怎么突然打不动了"，而不会意识到是自己拖太久了。
+	_shake = maxf(_shake, 0.35)
+	Fx.ring(self, hero.position, Color(1.0, 0.46, 0.30), 320.0, 0.7)
+	Sfx.play("stone", -14.0, 0.72)
+	if hud != null:
+		hud.show_banner("糖潮上涌 · 第 %d 波" % _tier)
+
+
+func _finish(win: bool) -> void:
+	if _result != 0:
+		return
+	_result = 1 if win else 2
+	Sfx.play("win" if win else "lose", -3.0)
+	# 慢动作收尾：胜负那一下必须"停住"，否则旗子刚立起来小兵就糊脸上了。
+	# create_timer 这里必须 ignore_time_scale，不然放慢之后计时器自己也被拖慢，
+	# 0.35 倍速下 1.6 秒会变成 4.5 秒。
+	Engine.time_scale = 0.35
+	var t := get_tree().create_timer(1.6, true, false, true)
+	t.timeout.connect(func() -> void:
+		Engine.time_scale = 1.0
+		if hud != null:
+			hud.show_result(win, result_stats())
+	)
+
+
+func result_stats() -> Dictionary:
+	var mm := int(_elapsed) / 60
+	var ss := int(_elapsed) % 60
+	return {
+		"time": "%d:%02d" % [mm, ss],
+		"secs": int(_elapsed),
+		"kills": _kills,
+		"candy": int(round(_vat_fill * float(Balance.VAT_CAP))),
+		"gear": _owned.size(),
+		"tier": _tier,
+		"revives": _revives,
+	}
 
 
 func _sync_hud() -> void:
@@ -780,6 +940,7 @@ func _sync_hud() -> void:
 	hud.set_cooldown(3, float(_cd["stone"]) / float(Balance.SKILLS["stone"]["cd"]))
 	hud.set_cooldown(0, _atk_cd / maxf(atk_cd(), 0.01))
 	hud.set_candy(_candy, _vat_fill)
+	hud.set_progress(_tier, _revives, _elapsed)
 
 
 # ---------------------------------------------------------------- 攻击
@@ -817,6 +978,7 @@ func _fire(src: Unit, tgt: Unit) -> void:
 	if _owned.has("pop"):
 		rad = maxf(rad - 1.4, 4.2)
 		trail += 10.0
+	Sfx.play_var("fire", -17.0, 0.07)
 	if _proj != null:
 		var p = _proj.spawn(self, {
 			"from": from,
@@ -848,6 +1010,7 @@ func _on_hit(pos: Vector2, target: Node, src: Unit) -> void:
 	var killed := u.take_hit(dmg)
 	u.knock(u.position - src.position, 8.0)
 	DmgText.pop(self, pos + Vector2(0, -12), int(dmg), false)
+	Sfx.play_var("hit", -9.0, 0.08)
 	if _owned.has("blade"):
 		# 重刃：命中炸得更狠，多一圈冲击环
 		Fx.burst(self, pos, Color(1.0, 0.58, 0.20), 18, 285.0)
@@ -898,6 +1061,15 @@ func def_height(u: Unit) -> float:
 
 
 # ---------------------------------------------------------------- 验收接口
+## 子节点类型直方图：用来判断"节点数一直在涨"到底是特效没回收还是真在跑。
+func _child_hist() -> Dictionary:
+	var h := {}
+	for ch in get_children():
+		var k: String = ch.get_class()
+		h[k] = int(h.get(k, 0)) + 1
+	return h
+
+
 func debug_state() -> Dictionary:
 	var units: Array = []
 	for c in creeps:
@@ -910,6 +1082,7 @@ func debug_state() -> Dictionary:
 		"draw": Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),
 		"nodes": Performance.get_monitor(Performance.OBJECT_NODE_COUNT),
 		"fx_nodes": get_child_count(),
+		"fx_types": _child_hist(),
 		"hero": hero.state(),
 		"boss": boss.state() if is_instance_valid(boss) else null,
 		"creeps_alive": creeps.filter(func(c): return is_instance_valid(c) and not c.dead).size(),
@@ -924,6 +1097,11 @@ func debug_state() -> Dictionary:
 		"candy": _candy,
 		"vat": snappedf(_vat_fill, 0.01),
 		"won": _won,
+		"result": _result,
+		"tier": _tier,
+		"revives": _revives,
+		"elapsed": snappedf(_elapsed, 0.1),
+		"kills": _kills,
 		"gear": _owned,
 		"stats": _stats,
 		"spd": snappedf(hero_speed(), 0.1),

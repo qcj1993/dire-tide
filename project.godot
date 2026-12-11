@@ -8,6 +8,7 @@ config/features=PackedStringArray("4.3", "GL Compatibility")
 
 [autoload]
 Capture="*res://scripts/capture.gd"
+Sfx="*res://scripts/sfx.gd"
 
 [display]
 window/size/viewport_width=1280
