@@ -226,12 +226,16 @@ func _build_music_deferred() -> void:
 
 
 func _synth_music(dur: float) -> AudioStreamWAV:
-	var n := int(RATE * dur)
+	# 底噪单独用 16kHz：这一层只有 200Hz 以下的三个分音，
+	# 22k 采样纯属浪费 —— 降下来生成时间从 ~300ms 掉到 ~110ms，
+	# 那 300ms 是卡在开场第一秒里的，玩家能明显感觉到顿一下。
+	const MRATE := 16000
+	var n := int(MRATE * dur)
 	var data := PackedByteArray()
 	data.resize(n * 2)
-	# 三个分音各自的缓慢起伏（周期 12s / 6s / 4s），让长音"活"着但不抢拍
+	# 三个分音各自的缓慢起伏（周期 dur / dur·2 / dur·3），让长音"活"着但不抢拍
 	for i in n:
-		var t := float(i) / float(RATE)
+		var t := float(i) / float(MRATE)
 		var v := 0.0
 		v += sin(TAU * 55.0 * t) * (0.46 + 0.16 * sin(TAU * t / dur))
 		v += sin(TAU * 82.5 * t) * (0.28 + 0.12 * sin(TAU * (t / dur * 2.0) + 1.7))
@@ -241,7 +245,7 @@ func _synth_music(dur: float) -> AudioStreamWAV:
 		data.encode_s16(i * 2, int(clampf(v * 0.5, -1.0, 1.0) * 30000.0))
 	var w := AudioStreamWAV.new()
 	w.format = AudioStreamWAV.FORMAT_16_BITS
-	w.mix_rate = RATE
+	w.mix_rate = MRATE
 	w.stereo = false
 	w.loop_mode = AudioStreamWAV.LOOP_FORWARD
 	w.loop_begin = 0

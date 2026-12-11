@@ -303,17 +303,22 @@ func _bot_step(delta: float) -> void:
 	if _bot_t > 0.0:
 		return
 	_bot_t = 0.30
-	# 1) 装备决策：口袋里有 8 颗以上、还有格子，就先买。
-	#    8 是刻意留的余量——手里一分不剩的话，被围住时没有任何翻盘手段。
-	if _candy >= 8 and _owned.size() < Items.MAX_SLOTS:
+	# 1) 装备决策：前两件必买，之后不再买。
+	#    门槛必须低于"回罐线"，否则机器人会一颗一颗往罐子里送，
+	#    口袋永远攒不到钱——上一版就是这么一次没买还赢了的。
+	var want_gear := _owned.size() < 2
+	if want_gear and _candy >= 6:
 		for id in Items.ORDER:
-			if not _owned.has(id):
+			if _owned.has(id):
+				continue
+			if _candy >= int(Items.info(String(id))["cost"]):
 				if buy(String(id)):
 					_bot_buys += 1
-				break
-	# 2) 目的：有糖就回罐，没糖就去找人打
+			break
+	# 2) 目的：攒够了才回罐（人类不会一颗一颗往回跑），否则去找人打
 	var goal := hero.position
-	if _candy > 0 and not _vats.is_empty():
+	var go_home := _candy >= (5 if _owned.size() >= 2 else 9)
+	if go_home and not _vats.is_empty():
 		var best: Node2D = null
 		var bd := 1e9
 		for v in _vats:
