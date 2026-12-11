@@ -87,6 +87,8 @@ var _hitstops := 0               # 验收计数：确认顿帧真的触发过
 # 存在的意义：验证"这一局到底能不能赢、要多久赢"，
 # 单靠 --auto 只能证明画面不崩，证明不了核心循环闭合。
 var _bot := false
+var _record := false             # 机器人局是否写存档（默认否，避免冲掉玩家战绩）
+var _demo_run := false           # 验收演示局：伪造胜负，一律不写存档
 var _bot_t := 0.0
 var _bot_i := 0
 var _bot_buys := 0
@@ -149,28 +151,37 @@ func _ready() -> void:
 			# 存糖演示：把主角搬到 1 号糖罐边上并塞满口袋，用来截"液面在涨"的图。
 			# 正常游玩不会走这条路。
 			var parts := a.split("=")
+			_demo_run = true
 			_vat_demo = 0.0 if parts.size() < 2 else float(parts[1])
 		elif a == "--win":
 			# 验收用：2.2s 后直接结算成"开席"，截结算卡
+			_demo_run = true
 			_win_demo = 2.2
 		elif a == "--lose":
 			# 验收用：把糖心压到 1 再挨一次致命伤，走真实的失败分支而不是伪造面板
 			_revives = 1
+			_demo_run = true
 			_lose_demo = 2.2
 		elif a == "--spit":
 			# 验收用：三只投手排成一列，检查青色辨识度与弹道可读性
+			_demo_run = true
 			_spit_demo = true
 		elif a == "--elite":
 			# 验收用：在主角旁边固定放两只精英兵 + 两只小兵，
 			# 用来确认"紫调 + 放大"这套区分在真实场景里真的看得出来
+			_demo_run = true
 			_elite_demo = true
 		elif a == "--restart":
 			# 验收用：3.6s 后走一遍"再来一局"，确认场景真的重开了、
 			# 而且时间倍率被拉回 1.0（漏了这一步下一局会像在糖浆里走路）
+			_demo_run = true
 			_restart_demo = 3.6
 		elif a == "--bot":
 			# 端到端验收：一个会存糖、会买装备的机器人跑完整一局
 			_bot = true
+		elif a == "--record":
+			# 让机器人局也写存档：只用来验证留存链路，日常平衡测试别开
+			_record = true
 		elif a.begins_with("--botbuy"):
 			# 对照实验用：控制机器人买几件装备。
 			#   0 = 一件不买（衡量"没有装备能不能赢"）
@@ -1309,6 +1320,13 @@ func _finish(win: bool) -> void:
 	if _result != 0:
 		return
 	_result = 1 if win else 2
+	var stats := result_stats()
+	# 机器人跑平衡测试时默认不写存档，否则几百局会把玩家的真实战绩冲掉。
+	# 要验证留存本身时加 --record，让机器人局也落盘。
+	# 验收用的演示局（--win/--lose/--vat 等）本来就是伪造的胜负，
+	# 写进存档会把"最快通关"刷成 2 秒，真实记录从此没有意义。
+	if not _demo_run and (_record or not _bot):
+		stats.merge(Records.submit(win, stats), true)
 	print("[RESULT] win=", win, " ", JSON.stringify(result_stats()), " buys=", _bot_buys)
 	Sfx.stop_bgm(1.2)
 	Sfx.play("win" if win else "lose", -3.0)
@@ -1320,7 +1338,7 @@ func _finish(win: bool) -> void:
 	t.timeout.connect(func() -> void:
 		Engine.time_scale = 1.0
 		if hud != null:
-			hud.show_result(win, result_stats())
+			hud.show_result(win, stats)
 	)
 
 

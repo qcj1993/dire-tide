@@ -970,7 +970,7 @@ func _draw_shop() -> void:
 ## 玩家的第一反应不是"我赢了"，而是"是不是还有什么没触发"。
 func _result_btn_rect() -> Rect2:
 	var cw := minf(_w * 0.52, 430.0)
-	var ch := 336.0
+	var ch := 404.0
 	var c := Vector2(_w * 0.5, _h * 0.5)
 	var x := c.x - cw * 0.5
 	var y := c.y - ch * 0.5
@@ -989,7 +989,7 @@ func _draw_result() -> void:
 
 	var win := _result == 1
 	var cw := minf(_w * 0.52, 430.0)
-	var ch := 336.0
+	var ch := 404.0
 	var c := Vector2(_w * 0.5, _h * 0.5 + rise)
 	var card := Rect2(c.x - cw * 0.5, c.y - ch * 0.5, cw, ch)
 
@@ -1020,9 +1020,12 @@ func _draw_result() -> void:
 		Vector2(card.end.x - 30.0, card.position.y + 106.0),
 		Color(C_EDGE_DIM.r, C_EDGE_DIM.g, C_EDGE_DIM.b, 0.45 * a), 1.0)
 
+	# 用时/击杀破纪录时挂一个星号：玩家要知道"这次比上次好"，而不只是看到数字
+	var new_time := bool(_res_stats.get("new_best_time", false))
+	var new_kills := bool(_res_stats.get("new_best_kills", false))
 	var rows := [
-		["用时", String(_res_stats.get("time", "0:00"))],
-		["击杀", "%d" % int(_res_stats.get("kills", 0))],
+		["用时", String(_res_stats.get("time", "0:00")) + ("  ★" if new_time else "")],
+		["击杀", "%d" % int(_res_stats.get("kills", 0)) + ("  ★" if new_kills else "")],
 		["存入夜宴", "%d 颗" % int(_res_stats.get("candy", 0))],
 		["装备", "%d / %d" % [int(_res_stats.get("gear", 0)), Items.MAX_SLOTS]],
 	]
@@ -1032,9 +1035,39 @@ func _draw_result() -> void:
 		_result_layer.draw_string(f, Vector2(card.position.x + 44.0, y), String(rows[i][0]),
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(C_TEXT.r, C_TEXT.g, C_TEXT.b, 0.62 * a))
 		var v: String = String(rows[i][1])
+		var hot_row := (i == 0 and new_time) or (i == 1 and new_kills)
+		var vc := Color(1.0, 0.86, 0.56, 0.95 * a) if not hot_row else Color(1.0, 0.96, 0.70, a)
 		var vw := f.get_string_size(v, HORIZONTAL_ALIGNMENT_LEFT, -1, 17).x
 		_result_layer.draw_string(f, Vector2(card.end.x - 44.0 - vw, y), v,
-			HORIZONTAL_ALIGNMENT_LEFT, -1, 17, Color(1.0, 0.86, 0.56, 0.95 * a))
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 17, vc)
+
+	# 留存区：和本局数据之间隔一条线，否则六行数字会连成一片读不出层次
+	_result_layer.draw_line(Vector2(card.position.x + 30.0, card.position.y + 266.0),
+		Vector2(card.end.x - 30.0, card.position.y + 266.0),
+		Color(C_EDGE_DIM.r, C_EDGE_DIM.g, C_EDGE_DIM.b, 0.45 * a), 1.0)
+	var best_sec := int(_res_stats.get("best_secs", 0))
+	# 战绩必须整行都来自同一个 stats：演示局不写存档，stats 里就没有 wins/games，
+	# 这时候若去读 Records 全局数据，会出现"0 胜 / 0 局 · 最近 胜胜"这种自相矛盾。
+	var recorded := _res_stats.has("games")
+	var marks := Records.recent_marks() if recorded else ""
+	var record_txt := "%d 胜 / %d 局" % [
+		int(_res_stats.get("wins", 0)), int(_res_stats.get("games", 0))] if recorded else "未记录"
+	# 没有历史时别留一个"最近 "的半截句子；有了才补胜负序列
+	if not marks.is_empty():
+		record_txt += "  ·  最近 " + marks
+	var rec_row := [
+		["最快通关", Records.fmt_time(best_sec)],
+		["战绩", record_txt],
+	]
+	for i in rec_row.size():
+		var y := card.position.y + 290.0 + float(i) * 29.0
+		_result_layer.draw_string(f, Vector2(card.position.x + 44.0, y), String(rec_row[i][0]),
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(C_EDGE.r, C_EDGE.g, C_EDGE.b, 0.72 * a))
+		var v: String = String(rec_row[i][1])
+		var fs := 14 if i == 0 else 12
+		var vw := f.get_string_size(v, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+		_result_layer.draw_string(f, Vector2(card.end.x - 44.0 - vw, y), v,
+			HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.86, 0.82, 0.70, 0.90 * a))
 
 	# 再来一局
 	var btn := _result_btn_rect()
