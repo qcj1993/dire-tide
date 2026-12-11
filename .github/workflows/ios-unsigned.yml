@@ -24,7 +24,9 @@ env:
 
 jobs:
   build:
-    runs-on: macos-14
+    # 必须用 macos-latest 这个别名。写死 macos-14 在这个账号上会被调度器直接 cancel，
+    # 表现为 "job 没有 steps、runner_name 为空、日志是空的"，很难从界面上看出原因。
+    runs-on: macos-latest
     timeout-minutes: 40
 
     steps:
