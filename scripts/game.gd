@@ -84,6 +84,13 @@ var _arrow: Node2D
 var _hitstop_until := 0          # 绝对毫秒；0 = 没在顿帧
 var _hitstops := 0               # 验收计数：确认顿帧真的触发过
 
+# ---- 应用生命周期：切后台自动暂停 ----
+# 手游场景里接个电话、切出去回个消息是家常便饭。不暂停的话，
+# 回来时糖心已经掉光、计时和刷怪全乱了——玩家只会觉得"这游戏有 bug"。
+var _bg_suspended := false
+var _resume_guard := false        # 回前台第一帧丢弃后台累积的大 delta
+var _lifecycle_check := false     # --lifecyclecheck：自测后台暂停 + 静音持久化
+
 # ---- 通关机器人（--bot，只用于端到端验收）----
 # 它会自己打怪、攒糖、回罐存糖、够了就买装备。
 # 存在的意义：验证"这一局到底能不能赢、要多久赢"，
@@ -119,7 +126,9 @@ func _ready() -> void:
 	if FileAccess.file_exists("res://scripts/projectile.gd"):
 		_proj = load("res://scripts/projectile.gd")
 	for a in OS.get_cmdline_user_args():
-		if a == "--auto":
+		if a == "--lifecyclecheck":
+			_lifecycle_check = true
+		elif a == "--auto":
 			_auto = true
 		elif a == "--walk":
 			_auto = true
@@ -259,6 +268,8 @@ func _ready() -> void:
 		_combo_t = 0.0
 	print("[WORLD] v0.2 units=", 1 + creeps.size() + 1, " proj=", _proj != null,
 		" gear=", _owned)
+	if _lifecycle_check:
+		_selfcheck_lifecycle()
 
 
 # ---------------------------------------------------------------- 存糖指向
@@ -1128,8 +1139,63 @@ func elite_chance() -> float:
 
 
 # ---------------------------------------------------------------- 主循环
+## 应用切后台（手机息屏 / 切 App）或窗口失焦（桌面切走）时暂停整棵树。
+## 关键：必须冻结，而不是"继续跑但不画"——否则回来那一刻糖心已经掉光、
+## 计时跳过好几档、怪堆在脸上，玩家只会觉得游戏崩了。
+## 音频单独走 Sfx.set_bg_paused（它自己是 PROCESS_MODE_ALWAYS，不受 tree.paused 管）。
+func _notification(what: int) -> void:
+	# 不用 _ready 里缓存的标志：窗口事件可能在 _ready 之前就到，
+	# 那时缓存还是默认值，会把验收局误冻住。运行时直接判断最稳。
+	if DisplayServer.get_name() == "headless" or not OS.get_cmdline_user_args().is_empty():
+		return
+	if what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+		_set_bg_paused(true)
+	elif what == NOTIFICATION_APPLICATION_RESUMED or what == NOTIFICATION_WM_WINDOW_FOCUS_IN:
+		_set_bg_paused(false)
+
+
+## --lifecyclecheck：自测切后台暂停 + 静音持久化两条新链路。
+## 跑完把静音偏好恢复原值，免得验收把玩家的真实设置改掉。
+func _selfcheck_lifecycle() -> void:
+	var had := FileAccess.file_exists("user://settings.cfg")
+	var orig := Sfx.muted
+	print("[LIFECYCLE_CHECK] 初始 muted=", orig, " 有存档=", had)
+	Sfx.set_muted(true)
+	Sfx.set_muted(false)
+	var cfg := ConfigFile.new()
+	var ok := cfg.load("user://settings.cfg") == OK
+	var persisted: bool = bool(cfg.get_value("audio", "muted", true))
+	print("[LIFECYCLE_CHECK] 写入读回 load_ok=", ok, " muted_false=", (not persisted))
+	_set_bg_paused(true)
+	print("[LIFECYCLE_CHECK] 暂停 tree.paused=", get_tree().paused,
+		" sfx.bg=", Sfx._bg_paused, " guard=", _resume_guard)
+	_set_bg_paused(false)
+	print("[LIFECYCLE_CHECK] 恢复 tree.paused=", get_tree().paused,
+		" sfx.bg=", Sfx._bg_paused, " guard=", _resume_guard)
+	if orig:
+		Sfx.set_muted(true)
+	elif not had:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path("user://settings.cfg"))
+
+
+func _set_bg_paused(v: bool) -> void:
+	if v == _bg_suspended:
+		return
+	_bg_suspended = v
+	get_tree().paused = v
+	Sfx.set_bg_paused(v)
+	if not v:
+		# 回前台标记：下一帧丢弃后台攒下的大 delta，防止一次 _process
+		# 把几秒的伤害/刷怪/计时全结算掉。
+		_resume_guard = true
+	print("[LIFECYCLE] paused=", v)
+
+
 func _process(delta: float) -> void:
 	if hero == null:
+		return
+	if _resume_guard:
+		_resume_guard = false
 		return
 	_tick_hitstop()
 

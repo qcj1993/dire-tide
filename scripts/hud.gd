@@ -103,6 +103,9 @@ const C_WARM := Color(1.0, 0.82, 0.48, 1.0)
 
 func _ready() -> void:
 	layer = 10
+	# 静音偏好由 Sfx 在启动时从 user:// 恢复，喇叭图标必须跟它同步，
+	# 否则"没声音但图标显示有声"，玩家会反复去点那个按钮。
+	_muted = Sfx.muted
 	_layout()
 
 	_flash_rect = TextureRect.new()

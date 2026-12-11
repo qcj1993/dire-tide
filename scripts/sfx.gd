@@ -15,8 +15,11 @@ const VOICES := 14
 ## 同名音效的最小间隔，防止一次 AOE 打死 6 只兵时叠出爆音
 const MIN_GAP := 0.040
 
+const SETTINGS_PATH := "user://settings.cfg"
+
 var enabled := true
 var muted := false
+var _bg_paused := false       # 应用切后台：独立于玩家静音的一层暂停
 var _bank: Dictionary = {}                      # id -> AudioStreamWAV
 var _players: Array[AudioStreamPlayer] = []
 var _next := 0
@@ -39,6 +42,7 @@ func _ready() -> void:
 	_mus.volume_db = -26.0
 	add_child(_mus)
 	_build_bank()
+	_load_settings()
 	# 验收用：--sfx 打印每个音的字节数与峰值。
 	# 合成最容易犯的错不是报错，而是"成了但全是静音"——波形画错一个符号
 	# 振幅就是 0，引擎完全不吭声，只有量一下峰值才能发现。
@@ -275,14 +279,51 @@ func _synth_music(dur: float) -> AudioStreamWAV:
 # ---------------------------------------------------------------- 全局开关
 ## 静音走 stream_paused 而不是把音量拧到 -80dB：
 ## 暂停后不再解码，地铁上戴耳机玩也能真的省电；恢复时也不需要重新起播。
+## 两个独立开关：玩家主动静音（写盘）与应用切后台（不写盘）。
+## 用 _apply_pause 统一计算，才不会出现"回前台把玩家关掉的声音又打开"这种串台。
 func set_muted(v: bool) -> void:
+	if muted == v:
+		return
 	muted = v
-	for p in _players:
-		if v:
+	if v:
+		for p in _players:
 			p.stop()          # 已经在响的那几个音立刻掐掉，否则要等它们自然结束
-		p.stream_paused = v
+	_apply_pause()
+	_save_settings()
+
+
+## 应用切后台：暂停音频解码省电，回前台恢复；不改玩家自己的静音偏好。
+func set_bg_paused(v: bool) -> void:
+	if _bg_paused == v:
+		return
+	_bg_paused = v
+	_apply_pause()
+
+
+func _apply_pause() -> void:
+	var silenced := muted or _bg_paused
+	for p in _players:
+		p.stream_paused = silenced
 	if _mus != null:
-		_mus.stream_paused = v
+		_mus.stream_paused = silenced
+
+
+# ---- 设置持久化：静音是偏好，重开游戏必须还在 ----
+func _load_settings() -> void:
+	var cfg := ConfigFile.new()
+	if cfg.load(SETTINGS_PATH) != OK:
+		return
+	muted = bool(cfg.get_value("audio", "muted", false))
+	_apply_pause()
+	print("[Sfx] 读取静音偏好 muted=", muted)
+
+
+func _save_settings() -> void:
+	var cfg := ConfigFile.new()
+	cfg.set_value("audio", "muted", muted)
+	var err := cfg.save(SETTINGS_PATH)
+	if err != OK:
+		push_warning("[Sfx] 静音偏好写入失败 err=%d" % err)
 
 
 ## 触感：只在"这一下值得提醒"的时刻调，别拿它当命中的常驻反馈。
