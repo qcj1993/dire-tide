@@ -224,9 +224,11 @@ func _process_recover(delta: float) -> void:
 func _process_roar(delta: float) -> void:
 	_timer += delta
 	if _timer < ROAR_DUR:
-		# 咆哮期间原地不动、反复挤压，读作"在蓄怒"
-		if int(_timer * 6.0) % 2 == 0:
-			boss.pulse(0.8)
+		# 咆哮期间原地不动，每 0.3s 鼓一下。
+		# 不能每帧 pulse —— Unit.pulse 现在是时间衰减的，每帧重设会让它一直鼓着不松，
+		# 读起来是"卡住了"而不是"在蓄怒"。
+		if fmod(_timer, 0.30) < delta:
+			boss.pulse(0.9)
 		return
 	boss.pulse(2.0)
 	_enter(State.CHASE)

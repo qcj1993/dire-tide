@@ -60,6 +60,7 @@ var _slot_rects: Array[Rect2] = []
 var _shop_title_y := 0.0
 var _gear: Array = []
 var _gear_stats := {}
+var _boss_rage := false
 
 # ---- 视觉层 ----
 var _joy_layer: Control
@@ -312,6 +313,11 @@ func set_boss_hp(cur: float, max_hp: float) -> void:
 		_boss_hp = cur
 		_boss_max = max_hp
 		_boss_layer.queue_redraw()
+
+
+func set_boss_enraged() -> void:
+	_boss_rage = true
+	_boss_layer.queue_redraw()
 
 
 func set_cooldown(idx: int, ratio: float) -> void:
@@ -619,7 +625,17 @@ func _draw_boss() -> void:
 		var gx := x + bar_w * float(k) / 20.0
 		_boss_layer.draw_line(Vector2(gx, y + 2.0), Vector2(gx, y + bar_h - 2.0),
 			Color(0, 0, 0, 0.22), 1.0)
-	_boss_layer.draw_rect(Rect2(x, y, bar_w, bar_h), Color(0.78, 0.44, 0.22, 0.92), false, 1.6)
+	# 阶段阈值刻线（62% / 35%）：让玩家能预判"什么时候会变招"。
+	# 没有这两道线，Boss 突然多打一段冲锋会读作"bug"，而不是"进二阶段了"。
+	for th: float in [0.62, 0.35]:
+		var tx := x + bar_w * th
+		_boss_layer.draw_line(Vector2(tx, y - 4.0), Vector2(tx, y + bar_h + 4.0),
+			Color(0.96, 0.74, 0.38, 0.80), 1.8, true)
+	# 狂暴后边框改成跳动的高饱和红：玩家不用看血量也知道"他变了"
+	var edge_col := Color(0.78, 0.44, 0.22, 0.92)
+	if _boss_rage:
+		edge_col = Color(1.0, 0.28, 0.20, 0.72 + 0.26 * sin(Time.get_ticks_msec() * 0.009))
+	_boss_layer.draw_rect(Rect2(x, y, bar_w, bar_h), edge_col, false, 1.8)
 
 	var f := ThemeDB.fallback_font
 	var txt := "%d / %d" % [int(round(_boss_hp)), int(round(_boss_max))]

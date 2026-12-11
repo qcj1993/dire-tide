@@ -46,6 +46,8 @@ var _bend_hit := 0.0             # 受击时整条身子被推开的横向弯曲
 var _arm := 0.0                  # 上身的额外甩动（挥砍时手臂/武器那一下）
 var _dying := false              # die() 只执行一次
 const FALLEN := -1.48            # 倒地角度（局部，实际世界角度再乘 facing）
+var _base_scale := Vector2.ONE    # 贴图原始缩放，pulse 的绝对基准
+var _pulse_amt := 0.0             # 出手/受击的挤压量，时间驱动
 
 static var _soft_dot: Texture2D
 
@@ -87,6 +89,7 @@ func _build() -> void:
 	var tex: Texture2D = _sprite.texture
 	var sc: float = h / float(tex.get_height())
 	_sprite.scale = Vector2(sc, sc)
+	_base_scale = Vector2(sc, sc)
 	_sprite.position = Vector2(0.0, -h * 0.5)
 	_sprite.z_index = 0
 	# 描边：暗场景里把角色从背景中拔出来（宽度按体型给，小兵不需要 2px）
@@ -236,6 +239,14 @@ func _process(delta: float) -> void:
 	_sprite.position.x = _knock.x
 	_sprite.position.y = -def["height"] * 0.5 + sin(_t * 2.1) * bob + step_bob + _knock.y
 
+	# 挤压反馈必须时间驱动，不能用 tween。
+	# 老写法每次 pulse 都拿"当前 scale"当基准去 tween，连续调用就会指数放大：
+	# Boss 狂暴咆哮期间每帧 pulse，1.08^35 ≈ 15 倍，整个人（整只怪）被撑成
+	# 一条横贯全屏的色块 —— 看起来像"Boss 躺下了"，其实只是缩放炸了。
+	_pulse_amt = maxf(0.0, _pulse_amt - delta * 5.5)
+	var pk := 0.10 * _pulse_amt
+	_sprite.scale = _base_scale * Vector2(1.0 + pk, 1.0 - pk * 0.60)
+
 	_apply_motion(delta, gait)
 
 	# 血条滞后值：被打掉的那一截先白一下再缩，比瞬间跳变有信息量
@@ -382,13 +393,10 @@ func rise() -> void:
 		_mark.visible = true
 
 
-func pulse(strength: float = 1.0) -> void:	# 出手/施法的挤压反馈：一瞬间横向撑开再回弹，比"什么都不动"强得多
-	if dead or _sprite == null:
-		return
-	var base := Vector2(_sprite.scale.x, _sprite.scale.y)
-	var t := create_tween()
-	t.tween_property(_sprite, "scale", base * Vector2(1.0 + 0.10 * strength, 1.0 - 0.06 * strength), 0.05)
-	t.tween_property(_sprite, "scale", base, 0.14).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+func pulse(strength: float = 1.0) -> void:
+	# 出手/施法/受击的挤压反馈：只累加一个量，实际形变在 _process 里统一施加。
+	# 这样不管调用多密，形变上限都被钉死在 10%~30%，不会累积。
+	_pulse_amt = maxf(_pulse_amt, clampf(strength, 0.0, 3.0))
 
 
 func hp_ratio() -> float:
@@ -403,4 +411,7 @@ func state() -> Dictionary:
 		"hp": [hp, max_hp],
 		"hurt_r": def["hurt_r"],
 		"push_r": def["push_r"],
+		"dead": dead,
+		"lean": snappedf(_lean, 0.01),
+		"bend": snappedf(_bend_hit, 0.1),
 	}

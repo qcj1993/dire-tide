@@ -60,6 +60,7 @@ var _stats := {"ms": 0.0, "as": 0.0, "atk": 0.0, "hp": 0.0, "regen": 0.0, "range
 var _gear_fx: GearFx
 var _shop_demo := false
 var _die_demo := -1.0        # >0 时倒计时，到点把主角打死（截图验倒地用）
+var _rage_demo := false
 
 
 func _ready() -> void:
@@ -87,6 +88,9 @@ func _ready() -> void:
 		elif a == "--die":
 			# 验收用：1.2s 后把主角打死，看倒地姿势
 			_die_demo = 1.2
+		elif a == "--rage":
+			# 验收用：开局把 Boss 压到 30% 血，直接进狂暴演出
+			_rage_demo = true
 		elif a.begins_with("--gear"):
 			# 验收用：直接塞装备，看角色身上/弹道上有没有对应的变化。
 			#   --gear=boots,shield  只穿这两件
@@ -121,6 +125,9 @@ func _ready() -> void:
 		print("[VATDEMO] fill=", _vat_fill, " at ", v0.global_position)
 	_bind_gear()
 	_recalc_stats()
+	if _rage_demo and boss != null:
+		boss.hp = boss.max_hp * 0.30
+		boss._bar.queue_redraw()
 	if _shop_demo and hud != null:
 		hud.open_shop(true)
 	print("[WORLD] v0.2 units=", 1 + creeps.size() + 1, " proj=", _proj != null,
@@ -387,8 +394,11 @@ func _on_boss_strike(kind: String, pos: Vector2, radius: float, dmg: float) -> v
 func _on_boss_enraged() -> void:
 	Fx.ring(self, boss.position, Color(1.0, 0.24, 0.16), 220.0, 0.7)
 	Fx.burst(self, boss.position + Vector2(0, -80), Color(1.0, 0.32, 0.18), 30, 380.0)
+	_shake = maxf(_shake, 1.3)
 	if hud != null:
 		hud.feedback_hit()
+		hud.set_boss_enraged()
+		hud.show_banner("石像狂暴了")
 
 
 func _add_hero_light(u: Unit) -> void:
@@ -548,6 +558,9 @@ func _on_kill(u: Unit) -> void:
 	if u == boss:
 		# Boss 不销毁：留尸体当"已击杀"的地标
 		u.modulate = Color(0.55, 0.50, 0.48, 1.0)
+		_shake = 1.4
+		if hud != null:
+			hud.show_banner("腐沼石像 · 已击败  +%d 糖" % Balance.CANDY_BOSS)
 		return
 	# 小兵：先倒地停一拍，让人看清"是倒下的"，再淡出回收
 	var t := u.create_tween()
