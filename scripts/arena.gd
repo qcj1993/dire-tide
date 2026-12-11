@@ -121,11 +121,18 @@ func _burst(p: Vector2) -> void:
 	#   ② 软光斑纵向拉伸          → 中心最亮、两头虚，读作一道细光束
 	#   ③ 一串递减软圆叠起来      → 每颗的亮芯只有直径的 1/4，叠出来是一串珠子
 	# 线才是柱。width_curve 让宽度从根到梢连续衰减，两端圆头，边上没有硬角。
-	var col_h := radius * 1.55
-	var base_w := radius * 1.05
+	# 柱高必须明显大于地面圈的直径，否则读作"地上鼓起一个包"而不是"喷起来"。
+	# 半径 96 的圈在地上是 192px 宽，柱高 181px 时两者接近 1:1，完全没有高度感。
+	var col_h := radius * 2.45
+	var base_w := radius * 0.92
 
-	_jet(p, col_h * 1.08, base_w * 1.25, 1.0, Color(0.46, 0.15, 0.06, 0), 0.40)
-	_jet(p, col_h, base_w * 0.62, 1.0, Color(1.0, 0.78, 0.36, 0), 0.34)
+	# 三层柱：外层深糖浆定形、中层糖色发亮、内芯白热透光。
+	# 只做两层时，柱体在暗战场上读作"一团半透明的橙雾"——
+	# 因为最亮的那层也就 0.34 的 alpha，而背景本来就黑。
+	# 内芯用 ADD 混合并且很窄，才有"里面有光透出来"的实感；外层保持普通混合，柱体才挡得住地面。
+	_jet(p, col_h * 1.10, base_w * 1.42, 1.0, Color(0.58, 0.22, 0.07, 0), 0.42)
+	_jet(p, col_h * 1.02, base_w * 0.86, 1.0, Color(0.98, 0.58, 0.18, 0), 0.36)
+	_jet(p, col_h * 0.94, base_w * 0.38, 1.0, Color(1.00, 0.94, 0.74, 0), 0.30, true)
 
 	# 罐口：柱根那一块被顶开的地面
 	var mouth := _dot(p, Color(HOT.r, HOT.g, HOT.b, 0.0), radius * 1.05, 0.34, true)
@@ -198,13 +205,18 @@ static func _jet_tex() -> Texture2D:
 			var a := exp(-d * d) * pow(v, 0.42)
 			img.set_pixel(x, y, Color(1.0, 1.0, 1.0, clampf(a, 0.0, 1.0)))
 	_tex_jet = ImageTexture.create_from_image(img)
+	img.save_png("res://shots/jettex.png")
+	var mid: float = img.get_pixel(w / 2, int(h * 0.75)).a
+	print("[JETTEX] size=", img.get_width(), "x", img.get_height(), " mid_a=", mid,
+		" top_a=", img.get_pixel(w / 2, 2).a, " bot_a=", img.get_pixel(w / 2, h - 2).a)
 	return _tex_jet
 
 
 ## 一道从地面往上喷的柱。
 ## 锚点在底部：centered=false + offset 把贴图的"下边中点"对到节点原点，
 ## 于是 scale.y 就是"从土里长多高"，不会像居中缩放那样上下同时冒。
-func _jet(p: Vector2, h: float, w: float, peak: float, color: Color, fade: float) -> void:
+func _jet(p: Vector2, h: float, w: float, peak: float, color: Color, fade: float,
+		additive: bool = false) -> void:
 	var tx := _jet_tex()
 	var s := Sprite2D.new()
 	s.texture = tx
@@ -214,8 +226,15 @@ func _jet(p: Vector2, h: float, w: float, peak: float, color: Color, fade: float
 	s.z_index = 43
 	s.scale = Vector2(w / float(tx.get_width()), 0.06)
 	s.modulate = color
+	if additive:
+		var m := CanvasItemMaterial.new()
+		m.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+		s.material = m
 	add_child(s)
 	s.global_position = p
+	print("[JET] h=", h, " w=", w, " scale=", s.scale, " gp=", s.global_position,
+		" off=", s.offset, " z=", s.z_index, " a=", s.modulate.a, " top=", s.top_level,
+		" tex=", tx.get_width(), "x", tx.get_height())
 
 	var t := s.create_tween()
 	t.set_parallel(true)
