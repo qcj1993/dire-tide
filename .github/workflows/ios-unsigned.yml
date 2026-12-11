@@ -1,0 +1,121 @@
+name: ios-unsigned
+
+# 目标：在 GitHub 的 macOS runner 上，从纯代码仓库直接产出**未签名 .ipa**。
+#
+# 为什么"未签名"：
+#   iOS 的签名必须用你自己的 Apple ID / 开发者证书，证书不能放在公开仓库里。
+#   所以 CI 的职责只到"可安装的 app 包"，最后一步自签在本地做：
+#     · AltStore / Sideloab 拖进去，用你的 Apple ID 签（免费账号 7 天）
+#     · 或用 Xcode 打开产物、填自己的 Team 后重签
+#
+# 产出：DireTide-unsigned.ipa（解压后是 Payload/DireTide.app）
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths-ignore:
+      - '**.md'
+
+env:
+  GODOT_VERSION: 4.3-stable
+  EXPORT_PRESET: iOS
+  PROJECT_PATH: .
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 40
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 缓存 Godot 编辑器与导出模板
+        id: cache-godot
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/godot-bin
+            ~/Library/Application Support/Godot/export_templates
+          key: godot-${{ env.GODOT_VERSION }}-macos
+
+      - name: 下载 Godot + 导出模板
+        if: steps.cache-godot.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p ~/godot-bin
+          BASE="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}"
+          curl -fL --retry 3 -o /tmp/godot.zip "${BASE}/Godot_v${GODOT_VERSION}_macos.universal.zip"
+          unzip -q /tmp/godot.zip -d ~/godot-bin
+          curl -fL --retry 3 -o /tmp/templates.tpz "${BASE}/Godot_v${GODOT_VERSION}_export_templates.tpz"
+          mkdir -p /tmp/tpl && unzip -q /tmp/templates.tpz -d /tmp/tpl
+          DEST="$HOME/Library/Application Support/Godot/export_templates/${GODOT_VERSION}"
+          mkdir -p "$DEST"
+          cp -R /tmp/tpl/templates/. "$DEST/"
+          echo "模板已安装："; ls "$DEST" | head -20
+
+      - name: 确认 Godot 可用
+        run: |
+          set -euo pipefail
+          GODOT="$HOME/godot-bin/Godot.app/Contents/MacOS/Godot"
+          chmod +x "$GODOT"
+          "$GODOT" --version
+
+      - name: 导入资源并生成 .godot 缓存
+        run: |
+          set -euo pipefail
+          GODOT="$HOME/godot-bin/Godot.app/Contents/MacOS/Godot"
+          "$GODOT" --headless --path "$PROJECT_PATH" --import || true
+          # 新加的 class_name 不进缓存会导致 "Identifier not declared"，
+          # 所以额外跑一次 editor 扫描（本地踩过这个坑）
+          "$GODOT" --headless --editor --quit --path "$PROJECT_PATH" || true
+
+      - name: 导出 Xcode 工程
+        run: |
+          set -euo pipefail
+          GODOT="$HOME/godot-bin/Godot.app/Contents/MacOS/Godot"
+          mkdir -p build/ios
+          "$GODOT" --headless --path "$PROJECT_PATH" \
+            --export-release "$EXPORT_PRESET" "build/ios/DireTide.ipa"
+          ls -la build/ios
+
+      - name: 用 xcodebuild 编未签名 .app
+        run: |
+          set -euo pipefail
+          cd build/ios
+          PROJ=$(find . -maxdepth 1 -name '*.xcodeproj' | head -1)
+          if [ -z "$PROJ" ]; then echo "没找到 .xcodeproj，导出阶段就失败了"; ls -la; exit 1; fi
+          SCHEME=$(basename "$PROJ" .xcodeproj)
+          echo "工程=$PROJ scheme=$SCHEME"
+          xcodebuild -project "$PROJ" -scheme "$SCHEME" \
+            -configuration Release -sdk iphoneos \
+            -derivedDataPath ./dd \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            | tail -40
+
+      - name: 打包成 ipa
+        run: |
+          set -euo pipefail
+          APP=$(find build/ios/dd/Build/Products -name '*.app' -maxdepth 3 | head -1)
+          if [ -z "$APP" ]; then echo "没产出 .app"; find build/ios/dd -maxdepth 4 -type d | head -40; exit 1; fi
+          echo "app=$APP"
+          rm -rf build/ipa && mkdir -p build/ipa/Payload
+          cp -R "$APP" build/ipa/Payload/
+          cd build/ipa && zip -qr ../DireTide-unsigned.ipa Payload
+          cd ../.. && ls -lh build/DireTide-unsigned.ipa
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: DireTide-unsigned-ipa
+          path: build/DireTide-unsigned.ipa
+          retention-days: 14
+
+      - name: 上传构建日志（失败时排查用）
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            build/ios
+          retention-days: 7

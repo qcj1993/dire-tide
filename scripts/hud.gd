@@ -1,0 +1,763 @@
+class_name Hud
+extends CanvasLayer
+## iOS 触屏 HUD —— 单文件，零外部资源，全程序化绘制。
+##
+## 【为什么不用 _gui_input】
+## 本地模型那版是在每个 Control 上挂 _gui_input，问题是：
+##   1) Control 只能收到落在自己矩形内的触摸，"按左半屏任意位置底环跟手"收不到事件；
+##   2) Godot 的 GUI 只维护一个 drag 焦点，摇杆和技能键同时按会互相抢。
+## 所以这里改成：整层只做一个 `_input()` 分发器，按 event.index 认人。
+## 摇杆记 _joy_index，技能键记 _btn_touch[idx]，互不干扰 —— 这才是多点触控该有的样子。
+##
+## 【画风】
+## 深棕亚光底 + 琥珀描边，血量用朱红，Boss 用暗赤。没有任何灰色占位块。
+
+signal move_dir(v: Vector2)      # 已归一化，长度 0~1 表示推杆幅度
+signal skill_pressed(idx: int)   # 0=普攻 1..3=技能
+signal item_buy(id: String)      # 点了商店里某件装备
+
+# ---- 布局（按实际视口重算，不写死 1280） ----
+var _w := 1280.0
+var _h := 720.0
+var _joy_home := Vector2.ZERO
+var _joy_base_r := 92.0
+var _joy_knob_r := 40.0
+var _zone_w := 600.0             # 左半屏多大范围算摇杆区
+var _btn_centers: Array[Vector2] = []
+# 安全区（刘海/圆角/底部横条）。只有真机才用，桌面上全是 0，不影响布局
+var _pad_l := 0.0
+var _pad_t := 0.0
+var _pad_r := 0.0
+var _pad_b := 0.0
+var _btn_radii: Array[float] = []
+
+# ---- 输入状态 ----
+var _joy_index := -2             # -2 = 没有手指；-1 = 鼠标
+var _joy_center := Vector2.ZERO
+var _joy_vec := Vector2.ZERO
+var _btn_touch := {}             # 触控 index -> 按钮 idx
+var _btn_down := {}              # 按钮 idx -> true
+
+# ---- 数值 ----
+var _hp := 1.0
+var _hp_max := 1.0
+var _boss_hp := 0.0
+var _boss_max := 0.0
+var _cd: Array[float] = [0.0, 0.0, 0.0, 0.0]
+var _flash := 0.0
+var _candy := 0
+var _vat := 0.0
+var _banner := 0.0
+var _banner_txt := ""
+
+# ---- 糖铺（装备商店） ----
+var _shop_open := false
+var _shop_btn_c := Vector2.ZERO
+var _shop_btn_r := 26.0
+var _shop_panel := Rect2()
+var _shop_cards: Array[Rect2] = []
+var _slot_rects: Array[Rect2] = []
+var _shop_title_y := 0.0
+var _gear: Array = []
+var _gear_stats := {}
+
+# ---- 视觉层 ----
+var _joy_layer: Control
+var _btn_layer: Control
+var _hp_layer: Control
+var _boss_layer: Control
+var _shop_layer: Control
+var _flash_rect: TextureRect
+
+const C_PANEL := Color(0.075, 0.065, 0.052, 0.74)
+const C_EDGE := Color(0.85, 0.68, 0.36, 0.92)
+const C_EDGE_DIM := Color(0.55, 0.44, 0.24, 0.70)
+const C_HP := Color(0.80, 0.17, 0.14, 1.0)
+const C_HP_HI := Color(1.0, 0.36, 0.24, 1.0)
+const C_HP_LOW := Color(0.62, 0.10, 0.10, 1.0)
+const C_BOSS := Color(0.72, 0.10, 0.12, 1.0)
+const C_TEXT := Color(0.94, 0.89, 0.78, 1.0)
+const C_WARM := Color(1.0, 0.82, 0.48, 1.0)
+
+
+func _ready() -> void:
+	layer = 10
+	_layout()
+
+	_flash_rect = TextureRect.new()
+	_flash_rect.texture = _vignette_tex()
+	_flash_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_flash_rect.stretch_mode = TextureRect.STRETCH_SCALE
+	_flash_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_flash_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_flash_rect.modulate = Color(1, 1, 1, 0)
+	add_child(_flash_rect)
+
+	_joy_layer = _add_layer()
+	_joy_layer.draw.connect(_draw_joy)
+	_btn_layer = _add_layer()
+	_btn_layer.draw.connect(_draw_buttons)
+	_boss_layer = _add_layer()
+	_boss_layer.draw.connect(_draw_boss)
+	_hp_layer = _add_layer()
+	_hp_layer.draw.connect(_draw_hp)
+	# 糖铺画在最上层：它盖住技能键时必须能接到点击，否则点卡片会顺手放技能
+	_shop_layer = _add_layer()
+	_shop_layer.draw.connect(_draw_shop)
+
+	# CanvasLayer 收不到 NOTIFICATION_RESIZED，用 viewport 的 size_changed
+	var vp := get_viewport()
+	if vp != null:
+		vp.size_changed.connect(_layout)
+	print("[HUD] ", _w, "x", _h, " joy=", _joy_home, " btns=", _btn_centers.size())
+
+
+func _read_safe_area() -> void:
+	# 桌面端 get_display_safe_area() 会返回"去掉任务栏的屏幕"，套进布局会错位，
+	# 所以只在 iOS 上采信它。
+	if OS.get_name() != "iOS":
+		_pad_l = 0.0
+		_pad_t = 0.0
+		_pad_r = 0.0
+		_pad_b = 0.0
+		return
+	var win := DisplayServer.window_get_size()
+	if win.x <= 0 or win.y <= 0:
+		return
+	var area := DisplayServer.get_display_safe_area()
+	var kx := _w / float(win.x)
+	var ky := _h / float(win.y)
+	_pad_l = maxf(0.0, float(area.position.x) * kx)
+	_pad_t = maxf(0.0, float(area.position.y) * ky)
+	_pad_r = maxf(0.0, _w - float(area.position.x + area.size.x) * kx)
+	_pad_b = maxf(0.0, _h - float(area.position.y + area.size.y) * ky)
+	# 横屏时刘海那一侧的 inset 会很大，留一点呼吸位
+	_pad_l += 4.0 if _pad_l > 1.0 else 0.0
+	_pad_r += 4.0 if _pad_r > 1.0 else 0.0
+	_pad_b += 6.0 if _pad_b > 1.0 else 0.0
+	_pad_t += 2.0 if _pad_t > 1.0 else 0.0
+
+
+func _add_layer() -> Control:
+	var c := Control.new()
+	c.set_anchors_preset(Control.PRESET_FULL_RECT)
+	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(c)
+	return c
+
+
+func _layout() -> void:
+	var vp := get_viewport()
+	if vp != null:
+		var sz := vp.get_visible_rect().size
+		if sz.x > 1.0 and sz.y > 1.0:
+			_w = sz.x
+			_h = sz.y
+	var m := minf(_w, _h)
+
+	_read_safe_area()
+	_joy_base_r = m * 0.128
+	_joy_knob_r = _joy_base_r * 0.38
+	_joy_home = Vector2(_pad_l + _w * 0.155, _h - _pad_b - _h * 0.225)
+	_zone_w = _w * 0.46
+
+	# 右下：普攻最大，三技能沿 145/180/215 度往左上散开
+	var r_main := m * 0.075
+	var r_skill := m * 0.056
+	var main_c := Vector2(_w - _pad_r - _w * 0.155, _h - _pad_b - _h * 0.255)
+	_btn_centers = [main_c]
+	_btn_radii = [r_main]
+	var d := r_main + r_skill + m * 0.022
+	# 注意 y 轴向下：要用 -sin 才是"往上"
+	for a: float in [145.0, 180.0, 215.0]:
+		var rad := deg_to_rad(a)
+		_btn_centers.append(main_c + Vector2(cos(rad), -sin(rad)) * d)
+		_btn_radii.append(r_skill)
+
+	_layout_shop()
+
+	if _joy_layer != null:
+		_joy_layer.queue_redraw()
+		_btn_layer.queue_redraw()
+		_shop_layer.queue_redraw()
+
+
+func _layout_shop() -> void:
+	var m := minf(_w, _h)
+	_shop_btn_r = maxf(m * 0.037, 21.0)
+	# 右上角，Boss 血条下方。Boss 条只占顶部中间 520px，和它不打架。
+	_shop_btn_c = Vector2(_w - _pad_r - _shop_btn_r - 16.0, _pad_t + _shop_btn_r + 44.0)
+
+	# 面板必须止步于技能键上方：右下三个技能键是常驻操作区，
+	# 商店把它们盖住的话，玩家每次买东西都得先关面板才能打，手感直接断掉。
+	var pw := minf(_w * 0.285, 296.0)
+	var px := _w - _pad_r - 12.0 - pw
+	var row_h := 43.0
+	var gap := 5.0
+	var head_h := 20.0 + 8.0 + 30.0 + 10.0
+	var ph := head_h + float(Items.ORDER.size()) * (row_h + gap) + 10.0
+
+	var py := _shop_btn_c.y + _shop_btn_r + 8.0
+	var max_bottom := _h - _pad_b - 10.0
+	if py + ph > max_bottom:
+		py = maxf(_pad_t + 6.0, max_bottom - ph)
+	_shop_panel = Rect2(px, py, pw, ph)
+	_shop_title_y = py + 19.0
+
+	# 已购格：一排 6 个
+	_slot_rects.clear()
+	var sw := 28.0
+	var sx := px + 12.0
+	var sy := _shop_title_y + 10.0
+	for i in Items.MAX_SLOTS:
+		_slot_rects.append(Rect2(sx + float(i) * (sw + 4.0), sy, sw, sw))
+
+	# 六张卡片
+	_shop_cards.clear()
+	var cy := sy + sw + 10.0
+	var cw := pw - 24.0
+	for i in Items.ORDER.size():
+		_shop_cards.append(Rect2(px + 12.0, cy + float(i) * (row_h + gap), cw, row_h))
+
+
+# ---------------------------------------------------------------- 输入分发
+func _input(event: InputEvent) -> void:
+	if event is InputEventScreenTouch:
+		if event.pressed:
+			_press(event.index, event.position)
+		else:
+			_release(event.index)
+	elif event is InputEventScreenDrag:
+		_drag(event.index, event.position)
+	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		# 桌面验证用：鼠标当第 -1 号手指
+		if event.pressed:
+			_press(-1, event.position)
+		else:
+			_release(-1)
+	elif event is InputEventMouseMotion and _joy_index == -1:
+		_drag(-1, event.position)
+
+
+func _press(idx: int, pos: Vector2) -> void:
+	# 糖铺按钮永远优先：它在右上角，和摇杆、技能键都不重叠
+	if pos.distance_to(_shop_btn_c) <= _shop_btn_r * 1.30:
+		open_shop(not _shop_open)
+		return
+	# 商店打开时接管整个屏幕。
+	# 面板必然盖住右侧技能键（手机屏就这么大，挪不开），所以干脆让它"占屏"：
+	# 开店期间摇杆和技能一律不响应，关掉立刻恢复。
+	# 这比"半遮半掩"好 —— 后者点卡片时会顺手把大招放出去，是手游最恶心的 bug。
+	if _shop_open:
+		if _shop_panel.has_point(pos):
+			for k in _shop_cards.size():
+				if _shop_cards[k].has_point(pos):
+					item_buy.emit(String(Items.ORDER[k]))
+					break
+			_shop_layer.queue_redraw()
+		return
+	# 左手区：底环跟手（手游手感的关键，不能钉死在左下角）
+	if pos.x <= _zone_w and _joy_index == -2:
+		_joy_index = idx
+		_joy_center = pos
+		_joy_vec = Vector2.ZERO
+		_joy_layer.queue_redraw()
+		return
+	for i in _btn_centers.size():
+		if pos.distance_to(_btn_centers[i]) <= _btn_radii[i] * 1.18:
+			_btn_touch[idx] = i
+			_btn_down[i] = true
+			skill_pressed.emit(i)
+			_btn_layer.queue_redraw()
+			return
+
+
+func _release(idx: int) -> void:
+	if idx == _joy_index:
+		_joy_index = -2
+		_joy_center = _joy_home
+		_joy_vec = Vector2.ZERO
+		move_dir.emit(Vector2.ZERO)
+		_joy_layer.queue_redraw()
+	if _btn_touch.has(idx):
+		var b: int = _btn_touch[idx]
+		_btn_touch.erase(idx)
+		_btn_down.erase(b)
+		_btn_layer.queue_redraw()
+
+
+func _drag(idx: int, pos: Vector2) -> void:
+	if idx != _joy_index:
+		return
+	var v := pos - _joy_center
+	var l := v.length()
+	if l > _joy_base_r:
+		v = v / l * _joy_base_r
+		l = _joy_base_r
+	_joy_vec = v
+	move_dir.emit(v / _joy_base_r if _joy_base_r > 1.0 else Vector2.ZERO)
+	_joy_layer.queue_redraw()
+
+
+# ---------------------------------------------------------------- 对外
+func set_hp(cur: float, max_hp: float) -> void:
+	if not is_equal_approx(cur, _hp) or not is_equal_approx(max_hp, _hp_max):
+		_hp = cur
+		_hp_max = maxf(max_hp, 0.001)
+		_hp_layer.queue_redraw()
+
+
+func set_boss_hp(cur: float, max_hp: float) -> void:
+	if not is_equal_approx(cur, _boss_hp) or not is_equal_approx(max_hp, _boss_max):
+		_boss_hp = cur
+		_boss_max = max_hp
+		_boss_layer.queue_redraw()
+
+
+func set_cooldown(idx: int, ratio: float) -> void:
+	if idx < 0 or idx >= _cd.size():
+		return
+	var c := clampf(ratio, 0.0, 1.0)
+	if absf(c - _cd[idx]) > 0.004:
+		_cd[idx] = c
+		_btn_layer.queue_redraw()
+
+
+func set_candy(carried: int, vat_fill: float) -> void:
+	if carried == _candy and is_equal_approx(vat_fill, _vat):
+		return
+	_candy = carried
+	_vat = clampf(vat_fill, 0.0, 1.0)
+	_hp_layer.queue_redraw()
+	# 糖数变了要重画商店，否则"买不起"的灰态不会随着糖到手而亮起来
+	if _shop_open:
+		_shop_layer.queue_redraw()
+
+
+func set_gear(owned: Array, stats: Dictionary) -> void:
+	_gear = owned.duplicate()
+	_gear_stats = stats.duplicate()
+	_shop_layer.queue_redraw()
+
+
+func open_shop(v: bool) -> void:
+	_shop_open = v
+	# 开店时把操作层压暗：既让出视觉焦点，也告诉玩家"现在打不了"
+	_btn_layer.modulate = Color(1, 1, 1, 0.18) if v else Color(1, 1, 1, 1)
+	_joy_layer.modulate = Color(1, 1, 1, 0.30) if v else Color(1, 1, 1, 1)
+	# 摇杆状态一并清掉，不然关店后角色会自己往一个方向跑
+	_joy_index = -2
+	_joy_vec = Vector2.ZERO
+	_joy_center = _joy_home
+	move_dir.emit(Vector2.ZERO)
+	_btn_touch.clear()
+	_btn_down.clear()
+	_btn_layer.queue_redraw()
+	_joy_layer.queue_redraw()
+	_shop_layer.queue_redraw()
+
+
+func show_banner(text: String) -> void:
+	_banner_txt = text
+	_banner = 1.0
+	_boss_layer.queue_redraw()
+	var t := create_tween()
+	t.tween_method(func(v: float) -> void:
+		_banner = v
+		_boss_layer.queue_redraw()
+	, 1.0, 0.0, 3.2).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+
+
+func feedback_hit() -> void:
+	_flash = 1.0
+	var t := create_tween()
+	t.tween_method(func(v: float) -> void:
+		_flash = v
+		_flash_rect.modulate = Color(1, 1, 1, v * 0.85)
+	, 1.0, 0.0, 0.32).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+
+
+func _process(delta: float) -> void:
+	# 冷却走完要把按钮还原（外部只在变化时调用不够，扇形要连续缩）
+	var dirty := false
+	for i in _cd.size():
+		if _cd[i] > 0.0:
+			dirty = true
+	if dirty:
+		_btn_layer.queue_redraw()
+
+
+# ---------------------------------------------------------------- 绘制：摇杆
+func _draw_joy() -> void:
+	var c := _draw_joy_target()
+	var live := _joy_index != -2
+	var a := 1.0 if live else 0.52
+	var r := _joy_base_r
+
+	# 底盘：阶梯圆做出径向渐变（draw_circle 只能纯色）
+	var steps := 7
+	for i in steps:
+		var k := 1.0 - float(i) / float(steps)
+		_joy_layer.draw_circle(c, r * k, Color(0.06, 0.05, 0.04, 0.10 + 0.30 * a))
+	# 外圈琥珀描边 + 内圈暗环
+	_joy_layer.draw_arc(c, r, 0.0, TAU, 64, Color(C_EDGE.r, C_EDGE.g, C_EDGE.b, 0.30 * a), 2.0, true)
+	_joy_layer.draw_arc(c, r * 0.995, 0.0, TAU, 64, Color(C_EDGE_DIM.r, C_EDGE_DIM.g, C_EDGE_DIM.b, 0.55 * a), 1.0, true)
+	_joy_layer.draw_arc(c, r * 0.34, 0.0, TAU, 48, Color(C_EDGE_DIM.r, C_EDGE_DIM.g, C_EDGE_DIM.b, 0.28 * a), 1.0, true)
+
+	# 四个方位刻度：让"能往哪推"一眼可见
+	for k in 4:
+		var ang := TAU * float(k) / 4.0
+		var d := Vector2(cos(ang), sin(ang))
+		_joy_layer.draw_line(c + d * r * 0.72, c + d * r * 0.92,
+			Color(C_EDGE.r, C_EDGE.g, C_EDGE.b, 0.22 * a), 2.0, true)
+
+	# 推杆头：由外到内五层，暖白→琥珀
+	var kp := c + _joy_vec
+	if not live:
+		kp = _joy_home if _joy_index == -2 else kp
+	if _joy_index == -2:
+		kp = _joy_home
+	var kr := _joy_knob_r
+	for i in 5:
+		var k := 1.0 - float(i) / 5.0
+		var t := float(i) / 5.0
+		var col := Color(1.0, 0.78 + 0.14 * t, 0.48 + 0.30 * t, 0.09 + 0.07 * float(i))
+		_joy_layer.draw_circle(kp, kr * (0.42 + 0.58 * k), col)
+	_joy_layer.draw_arc(kp, kr, 0.0, TAU, 48, Color(1.0, 0.94, 0.80, 0.85 * a), 2.0, true)
+	_joy_layer.draw_circle(kp + Vector2(-kr * 0.26, -kr * 0.30), kr * 0.22,
+		Color(1, 1, 1, 0.55 * a))
+
+
+func _draw_joy_target() -> Vector2:
+	if _joy_index == -2:
+		return _joy_home
+	return _joy_center
+
+
+# ---------------------------------------------------------------- 绘制：技能键
+func _draw_buttons() -> void:
+	for i in _btn_centers.size():
+		var c := _btn_centers[i]
+		var r := _btn_radii[i]
+		var down: bool = _btn_down.has(i)
+		var cd: float = _cd[i] if i < _cd.size() else 0.0
+		var ready := cd <= 0.001
+
+		# 键底：阶梯圆
+		for k in 5:
+			var kk := 1.0 - float(k) / 6.0
+			_btn_layer.draw_circle(c, r * kk, Color(0.13, 0.11, 0.085, 0.80))
+		# 就绪时外圈亮一点，冷却时压暗
+		var edge_a := 0.95 if ready else 0.34
+		if down:
+			edge_a = 1.0
+		_btn_layer.draw_arc(c, r, 0.0, TAU, 56,
+			Color(C_EDGE.r, C_EDGE.g, C_EDGE.b, edge_a), 2.6, true)
+		_btn_layer.draw_arc(c, r * 0.90, 0.0, TAU, 56,
+			Color(C_EDGE_DIM.r, C_EDGE_DIM.g, C_EDGE_DIM.b, 0.34), 1.2, true)
+		# 就绪脉冲：一圈缓慢外扩的淡光
+		if ready:
+			var pulse := 1.0 + 0.06 * sin(Time.get_ticks_msec() * 0.004)
+			_btn_layer.draw_arc(c, r * pulse, 0.0, TAU, 56,
+				Color(C_EDGE.r, C_EDGE.g, C_EDGE.b, 0.18), 1.2, true)
+
+		# 普攻是 0.42s 的高频键，用冷却压暗会一直闪，所以图标永远满亮度
+		_draw_symbol(c, r, i, true if i == 0 else ready)
+
+		# 冷却扇形：琥珀色半透，不用纯黑（纯黑像个洞）
+		if cd > 0.001:
+			var pts := PackedVector2Array()
+			pts.append(c)
+			var seg := 26
+			var a0 := -PI / 2.0
+			for s in range(seg + 1):
+				var a := a0 + TAU * cd * float(s) / float(seg)
+				pts.append(c + Vector2(cos(a), sin(a)) * r)
+			_btn_layer.draw_colored_polygon(pts, Color(0.03, 0.02, 0.02, 0.66))
+			_btn_layer.draw_arc(c, r, a0, a0 + TAU * cd, 40,
+				Color(C_WARM.r, C_WARM.g, C_WARM.b, 0.55), 1.6, true)
+
+
+func _draw_symbol(c: Vector2, r: float, idx: int, ready: bool) -> void:
+	var a := 1.0 if ready else 0.42
+	var col := Color(C_TEXT.r, C_TEXT.g, C_TEXT.b, a)
+	var hi := Color(C_WARM.r, C_WARM.g, C_WARM.b, a)
+	var u := r * 0.44
+	match idx:
+		0:
+			# 剑：一道窄三角 + 护手，比"三角形"更像攻击
+			_btn_layer.draw_colored_polygon(PackedVector2Array([
+				c + Vector2(0, -u * 1.30), c + Vector2(u * 0.30, u * 0.50),
+				c + Vector2(0, u * 0.30), c + Vector2(-u * 0.30, u * 0.50),
+			]), hi)
+			_btn_layer.draw_line(c + Vector2(-u * 0.62, u * 0.52),
+				c + Vector2(u * 0.62, u * 0.52), col, 2.4, true)
+			_btn_layer.draw_line(c + Vector2(0, u * 0.55),
+				c + Vector2(0, u * 0.95), col, 2.4, true)
+		1:
+			# 新星：六角雪花
+			for k in 3:
+				var ang := PI * float(k) / 3.0
+				var d := Vector2(cos(ang), sin(ang)) * u
+				_btn_layer.draw_line(c - d, c + d, col, 2.2, true)
+				for s: float in [-1.0, 1.0]:
+					var tip: Vector2 = c + d * s
+					var back: Vector2 = tip - d.normalized() * u * 0.42 * s
+					var side := d.normalized().orthogonal() * u * 0.26
+					_btn_layer.draw_line(tip, back + side, col, 1.6, true)
+					_btn_layer.draw_line(tip, back - side, col, 1.6, true)
+		2:
+			# 护盾：盾牌轮廓
+			var pts := PackedVector2Array([
+				c + Vector2(0, -u * 1.02), c + Vector2(u * 0.86, -u * 0.52),
+				c + Vector2(u * 0.72, u * 0.42), c + Vector2(0, u * 1.05),
+				c + Vector2(-u * 0.72, u * 0.42), c + Vector2(-u * 0.86, -u * 0.52),
+			])
+			pts.append(c + Vector2(0, -u * 1.02))
+			_btn_layer.draw_polyline(pts, col, 2.2, true)
+			_btn_layer.draw_line(c + Vector2(0, -u * 0.62), c + Vector2(0, u * 0.66),
+				Color(C_EDGE.r, C_EDGE.g, C_EDGE.b, a * 0.8), 1.8, true)
+		3:
+			# 裂地：三道向下裂开的折线
+			for k in range(-1, 2):
+				var p0: Vector2 = c + Vector2(float(k) * u * 0.56, -u * 0.86)
+				var p1: Vector2 = p0 + Vector2(float(k) * u * 0.16, u * 0.72)
+				var p2: Vector2 = p1 + Vector2(-float(k) * u * 0.26 + u * 0.10, u * 0.52)
+				_btn_layer.draw_polyline(PackedVector2Array([p0, p1, p2]), col, 2.2, true)
+			_btn_layer.draw_line(c + Vector2(-u * 0.92, -u * 0.92),
+				c + Vector2(u * 0.92, -u * 0.92), hi, 1.6, true)
+
+
+# ---------------------------------------------------------------- 绘制：英雄血
+func _draw_hp() -> void:
+	var x := 30.0 + _pad_l
+	var y := 30.0 + _pad_t
+	# 别贪宽：这卡片的右端必须留在 Boss 血条左端（(1280-520)/2=380）之内，
+	# 不然两条血条会连成一条，看着像一根断掉的进度条。
+	var bar_w := minf(_w * 0.185, 236.0)
+	var bar_h := 20.0
+	var port_r := 22.0
+	var px := x + port_r
+	var py := y + bar_h * 0.5
+
+	# 头像位：深底 + 琥珀双环 + 中心暖色
+	_hp_layer.draw_circle(Vector2(px, py), port_r, Color(0.06, 0.05, 0.04, 0.86))
+	_hp_layer.draw_arc(Vector2(px, py), port_r, 0.0, TAU, 56, C_EDGE, 2.2, true)
+	_hp_layer.draw_arc(Vector2(px, py), port_r * 0.80, 0.0, TAU, 48, C_EDGE_DIM, 1.2, true)
+	_hp_layer.draw_circle(Vector2(px, py), port_r * 0.46, Color(0.62, 0.24, 0.16, 0.95))
+
+	var bx := px + port_r + 14.0
+	var ratio := clampf(_hp / _hp_max, 0.0, 1.0)
+	var low := ratio < 0.30
+	var base_col := C_HP_LOW if low else C_HP
+	if low:
+		base_col.a = 0.82 + 0.18 * sin(Time.get_ticks_msec() * 0.010)
+
+	# 槽：暗底 + 内阴影
+	_hp_layer.draw_rect(Rect2(bx, y, bar_w, bar_h), Color(0.04, 0.03, 0.03, 0.88))
+	# 血量：下沿深、上沿亮，做出管状高光
+	_hp_layer.draw_rect(Rect2(bx, y, bar_w * ratio, bar_h), base_col)
+	_hp_layer.draw_rect(Rect2(bx, y, bar_w * ratio, bar_h * 0.42),
+		Color(C_HP_HI.r, C_HP_HI.g, C_HP_HI.b, 0.55 if not low else 0.35))
+	# 刻度：每 10% 一道暗线
+	for k in range(1, 10):
+		var gx := bx + bar_w * float(k) / 10.0
+		_hp_layer.draw_line(Vector2(gx, y + 2.0), Vector2(gx, y + bar_h - 2.0),
+			Color(0, 0, 0, 0.28), 1.0)
+	# 外框
+	_hp_layer.draw_rect(Rect2(bx, y, bar_w, bar_h), C_EDGE, false, 1.6)
+
+	var f := ThemeDB.fallback_font
+	var txt := "%d / %d" % [int(round(_hp)), int(round(_hp_max))]
+	_hp_layer.draw_string(f, Vector2(bx + 6.0, y + bar_h + 15.0), txt,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(C_TEXT.r, C_TEXT.g, C_TEXT.b, 0.92))
+	_hp_layer.draw_string(f, Vector2(bx, y - 6.0), "复仇之魂", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, C_WARM)
+
+	# ---- 夜宴进度：一条细长条 + 糖数 ----
+	# 标签跟进度条并排，不要上下叠（上一版"夜宴"正好压在 578/620 那行上）
+	var vy := y + bar_h + 32.0
+	var lab_w := 38.0
+	var vw := bar_w * 0.72 - lab_w
+	_hp_layer.draw_string(f, Vector2(bx, vy + 6.5), "夜宴", HORIZONTAL_ALIGNMENT_LEFT, -1, 11,
+		Color(C_TEXT.r, C_TEXT.g, C_TEXT.b, 0.72))
+	var vx := bx + lab_w
+	_hp_layer.draw_rect(Rect2(vx, vy, vw, 7.0), Color(0.05, 0.04, 0.035, 0.9))
+	_hp_layer.draw_rect(Rect2(vx, vy, vw * _vat, 7.0), Color(1.0, 0.66, 0.24, 0.95))
+	_hp_layer.draw_rect(Rect2(vx, vy, vw * _vat, 2.6), Color(1.0, 0.88, 0.55, 0.55))
+	_hp_layer.draw_rect(Rect2(vx, vy, vw, 7.0), C_EDGE_DIM, false, 1.0)
+
+	# 糖数：一个糖浆滴的图标 + 数字
+	var cx := vx + vw + 16.0
+	var cy := vy + 3.0
+	_hp_layer.draw_circle(Vector2(cx, cy), 7.0, Color(1.0, 0.72, 0.26, 0.95))
+	_hp_layer.draw_colored_polygon(PackedVector2Array([
+		Vector2(cx - 4.0, cy - 5.0), Vector2(cx + 4.0, cy - 5.0), Vector2(cx, cy - 12.0),
+	]), Color(1.0, 0.80, 0.40, 0.95))
+	_hp_layer.draw_circle(Vector2(cx - 2.0, cy - 2.0), 2.0, Color(1, 0.96, 0.82, 0.9))
+	_hp_layer.draw_string(f, Vector2(cx + 12.0, cy + 5.0), "x %d" % _candy,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 14, C_WARM)
+
+
+# ---------------------------------------------------------------- 绘制：Boss 血
+func _draw_boss() -> void:
+	if _boss_max <= 0.0 or _boss_hp <= 0.0:
+		return
+	var bar_w := minf(_w * 0.40, 520.0)
+	var bar_h := 15.0
+	var x := (_w - bar_w) * 0.5
+	var y := 26.0 + _pad_t
+	var ratio := clampf(_boss_hp / _boss_max, 0.0, 1.0)
+
+	# 两侧装饰尖角 + 暗底
+	_boss_layer.draw_rect(Rect2(x - 3.0, y - 3.0, bar_w + 6.0, bar_h + 6.0),
+		Color(0.05, 0.03, 0.03, 0.86))
+	_boss_layer.draw_rect(Rect2(x, y, bar_w, bar_h), Color(0.10, 0.04, 0.05, 0.95))
+	_boss_layer.draw_rect(Rect2(x, y, bar_w * ratio, bar_h), C_BOSS)
+	_boss_layer.draw_rect(Rect2(x, y, bar_w * ratio, bar_h * 0.40),
+		Color(0.95, 0.32, 0.26, 0.40))
+	for k in range(1, 20):
+		var gx := x + bar_w * float(k) / 20.0
+		_boss_layer.draw_line(Vector2(gx, y + 2.0), Vector2(gx, y + bar_h - 2.0),
+			Color(0, 0, 0, 0.22), 1.0)
+	_boss_layer.draw_rect(Rect2(x, y, bar_w, bar_h), Color(0.78, 0.44, 0.22, 0.92), false, 1.6)
+
+	var f := ThemeDB.fallback_font
+	var txt := "%d / %d" % [int(round(_boss_hp)), int(round(_boss_max))]
+	_boss_layer.draw_string(f, Vector2(x, y - 7.0), "腐沼石像 · BOSS",
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.95, 0.72, 0.44, 0.95))
+	_boss_layer.draw_string(f, Vector2(x + bar_w - 96.0, y + bar_h + 14.0), txt,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(C_TEXT.r, C_TEXT.g, C_TEXT.b, 0.75))
+
+	if _banner > 0.01:
+		var a: float = _banner
+		var fs := 40
+		var w := f.get_string_size(_banner_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+		var bp := Vector2((_w - w) * 0.5, _h * 0.30)
+		_boss_layer.draw_string(f, bp + Vector2(2, 2), _banner_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs,
+			Color(0, 0, 0, a * 0.8))
+		_boss_layer.draw_string(f, bp, _banner_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs,
+			Color(1.0, 0.86, 0.45, a))
+
+
+# ---------------------------------------------------------------- 绘制：糖铺
+func _draw_shop() -> void:
+	var f := ThemeDB.fallback_font
+	var r := _shop_btn_r
+	var c := _shop_btn_c
+
+	# ---- 按钮（常驻右上角）----
+	for k in 4:
+		var kk := 1.0 - float(k) / 5.0
+		_shop_layer.draw_circle(c, r * kk, Color(0.10, 0.085, 0.065, 0.80))
+	_shop_layer.draw_arc(c, r, 0.0, TAU, 40, C_EDGE, 2.2, true)
+	if _shop_open:
+		_shop_layer.draw_arc(c, r + 3.5, 0.0, TAU, 40,
+			Color(C_WARM.r, C_WARM.g, C_WARM.b, 0.45), 1.6, true)
+
+	# 糖罐图标：罐身 + 窄口 + 口沿溢出来的一颗糖
+	var u := r * 0.46
+	_shop_layer.draw_colored_polygon(PackedVector2Array([
+		c + Vector2(-u * 0.62, -u * 0.20), c + Vector2(u * 0.62, -u * 0.20),
+		c + Vector2(u * 0.86, u * 0.92), c + Vector2(-u * 0.86, u * 0.92),
+	]), Color(0.90, 0.62, 0.24, 0.95))
+	_shop_layer.draw_colored_polygon(PackedVector2Array([
+		c + Vector2(-u * 0.50, -u * 0.08), c + Vector2(-u * 0.14, -u * 0.08),
+		c + Vector2(-u * 0.24, u * 0.86), c + Vector2(-u * 0.70, u * 0.86),
+	]), Color(1.0, 0.86, 0.56, 0.38))
+	_shop_layer.draw_set_transform(c + Vector2(0, -u * 0.20), 0.0, Vector2(1.0, 0.36))
+	_shop_layer.draw_circle(Vector2.ZERO, u * 0.62, Color(0.22, 0.13, 0.06, 0.96))
+	_shop_layer.draw_arc(Vector2.ZERO, u * 0.62, 0.0, TAU, 24, Color(1.0, 0.90, 0.66, 0.95), 2.0, true)
+	_shop_layer.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	_shop_layer.draw_circle(c + Vector2(-u * 0.28, -u * 0.46), u * 0.17, Color(0.66, 0.32, 0.14, 0.98))
+	_shop_layer.draw_circle(c + Vector2(-u * 0.33, -u * 0.51), u * 0.05, Color(1, 0.96, 0.86, 0.85))
+
+	if not _shop_open:
+		return
+
+	var p := _shop_panel
+	_shop_layer.draw_rect(p, Color(0.055, 0.048, 0.038, 0.92))
+	_shop_layer.draw_rect(p, C_EDGE, false, 2.0)
+	_shop_layer.draw_rect(Rect2(p.position.x + 2.0, p.position.y + 2.0, p.size.x - 4.0, 2.0),
+		Color(C_WARM.r, C_WARM.g, C_WARM.b, 0.20))
+
+	# 标题 + 当前糖数
+	_shop_layer.draw_string(f, Vector2(p.position.x + 12.0, _shop_title_y + 3.0), "糖 铺",
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 15, C_WARM)
+	var coin := "%d" % _candy
+	var cw := f.get_string_size(coin, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x
+	var cx := p.end.x - 14.0 - cw
+	_shop_layer.draw_circle(Vector2(cx - 10.0, _shop_title_y - 3.0), 6.0, Color(1.0, 0.72, 0.26, 0.95))
+	_shop_layer.draw_colored_polygon(PackedVector2Array([
+		Vector2(cx - 13.0, _shop_title_y - 8.0), Vector2(cx - 7.0, _shop_title_y - 8.0),
+		Vector2(cx - 10.0, _shop_title_y - 16.0),
+	]), Color(1.0, 0.82, 0.42, 0.95))
+	_shop_layer.draw_string(f, Vector2(cx, _shop_title_y + 2.0), coin,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color(1.0, 0.86, 0.52, 1.0))
+
+	# 已购 6 格
+	for i in _slot_rects.size():
+		var rc: Rect2 = _slot_rects[i]
+		_shop_layer.draw_rect(rc, Color(0.030, 0.027, 0.021, 0.88))
+		_shop_layer.draw_rect(rc, Color(C_EDGE_DIM.r, C_EDGE_DIM.g, C_EDGE_DIM.b, 0.38), false, 1.0)
+		if i < _gear.size():
+			Items.draw_icon(_shop_layer, rc.get_center(), rc.size.y * 0.42, String(_gear[i]), 1.0)
+
+	# 六张卡片
+	for i in _shop_cards.size():
+		var rc: Rect2 = _shop_cards[i]
+		var id := String(Items.ORDER[i])
+		var it: Dictionary = Items.LIST[id]
+		var owned := _gear.has(id)
+		var cost := int(it["cost"])
+		var afford := _candy >= cost
+		var dim := 1.0 if (afford or owned) else 0.42
+		var col: Color = it["color"]
+
+		_shop_layer.draw_rect(rc, Color(0.095, 0.082, 0.062, 0.88 if afford else 0.64))
+		_shop_layer.draw_rect(rc, Color(col.r, col.g, col.b, 0.40 * dim), false, 1.2)
+
+		var ic := Vector2(rc.position.x + 21.0, rc.position.y + rc.size.y * 0.5)
+		_shop_layer.draw_circle(ic, 16.0, Color(0.030, 0.027, 0.021, 0.92))
+		_shop_layer.draw_arc(ic, 16.0, 0.0, TAU, 26, Color(col.r, col.g, col.b, 0.52 * dim), 1.2, true)
+		Items.draw_icon(_shop_layer, ic, 15.0, id, dim)
+
+		var tx := rc.position.x + 42.0
+		_shop_layer.draw_string(f, Vector2(tx, rc.position.y + 18.0), String(it["name"]),
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(C_TEXT.r, C_TEXT.g, C_TEXT.b, dim))
+		_shop_layer.draw_string(f, Vector2(tx, rc.position.y + 33.0), String(it["desc"]),
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.72, 0.68, 0.58, dim))
+
+		if owned:
+			var ck := Vector2(rc.end.x - 16.0, rc.position.y + 12.0)
+			_shop_layer.draw_polyline(PackedVector2Array([
+				ck + Vector2(-5.0, 0.0), ck + Vector2(-1.2, 4.0), ck + Vector2(5.4, -4.4),
+			]), Color(0.55, 1.0, 0.62, 0.92), 2.2, true)
+		else:
+			var ptxt := "%d" % cost
+			var pwid := f.get_string_size(ptxt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
+			var pxx := rc.end.x - 13.0 - pwid
+			var pcy := rc.position.y + rc.size.y * 0.5
+			_shop_layer.draw_circle(Vector2(pxx - 7.0, pcy - 1.0), 4.2,
+				Color(1.0, 0.72, 0.26, 0.95 * dim))
+			_shop_layer.draw_string(f, Vector2(pxx, pcy + 4.0), ptxt,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(1.0, 0.82, 0.48, dim))
+
+	# 底部不再放提示文字：面板已经排满，多一行小字只会和最后一张卡片压在一起
+
+
+# ---------------------------------------------------------------- 受击红晕
+func _vignette_tex() -> Texture2D:
+	var g := Gradient.new()
+	g.offsets = PackedFloat32Array([0.0, 0.45, 0.80, 1.0])
+	g.colors = PackedColorArray([
+		Color(0.85, 0.08, 0.06, 0.0), Color(0.85, 0.08, 0.06, 0.0),
+		Color(0.90, 0.10, 0.06, 0.55), Color(0.95, 0.12, 0.08, 0.95),
+	])
+	var t := GradientTexture2D.new()
+	t.width = 256
+	t.height = 256
+	t.fill = GradientTexture2D.FILL_RADIAL
+	t.fill_from = Vector2(0.5, 0.5)
+	t.fill_to = Vector2(1.0, 1.0)
+	t.gradient = g
+	return t

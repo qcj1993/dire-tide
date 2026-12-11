@@ -1,0 +1,908 @@
+extends Node2D
+## 战场世界（v0.2：地面 + 光照 + 单位 + 基础交战）
+##
+## 视觉上的四条底线（这版就是为了把"平贴图"撑出空间感）：
+##   1) 底噪地面 + 暗场环境光 + 局部暖光
+##   2) 单位必须有软投影（站住），不能"贴"在地上
+##   3) y_sort 深度排序（前后遮挡成立）
+##   4) 三半径碰撞（受击 / 推挤 / 选中环）与贴图轮廓对齐
+##
+## 场景全代码搭，只有 main.tscn 一个节点挂本脚本。
+
+const WORLD := Vector2(2600, 1700)
+
+var ground: Sprite2D
+var decor: Sprite2D
+var camera: Camera2D
+var ambient: CanvasModulate
+var rng := RandomNumberGenerator.new()
+
+var entities: Node2D
+var hero: Unit
+var boss: Unit
+var creeps: Array[Unit] = []
+
+var _proj: GDScript = null
+var _atk_cd := 0.0
+var _hits := 0
+
+# ---- 触屏 / 技能 ----
+var hud: Hud
+var boss_ai: BossAI
+var arena: Arena
+var _joy := Vector2.ZERO
+var _hero_vel := Vector2.ZERO     # 主角当前速度（带惯性），不直接用摇杆值
+var _cd := {"nova": 0.0, "shield": 0.0, "stone": 0.0}
+var _shield_t := 0.0
+var _invuln := 0.0
+var _wave_t := 3.0
+var _dead_t := 0.0
+var _shake := 0.0
+var _vat_demo := -1.0       # >=0 时进入存糖演示（值=初始液面），仅截图用
+var _auto := false          # --auto：无人值守连放技能，给截图验收用
+var _auto_t := 0.0
+var _auto_i := 0
+var _walk := false
+var _auto_clock := 0.0
+# ---- 夜宴循环：杀怪掉糖 → 走到糖罐存糖 → 罐满开席 ----
+var _candy := 0
+var _vat_fill := 0.0
+var _vats: Array[Node2D] = []
+var _dep_t := 0.0
+var _won := false
+const VAT_RANGE := 132.0     # 存糖的作用半径
+
+# ---- 装备 ----
+# 装备不是"面板上的数字"，是"角色身上多出来的东西"：
+# 每一件都在 GearFx 里有对应的常驻表现，弹道/命中/攻速都跟着变。
+var _owned: Array[String] = []
+var _stats := {"ms": 0.0, "as": 0.0, "atk": 0.0, "hp": 0.0, "regen": 0.0, "range": 0.0}
+var _gear_fx: GearFx
+var _shop_demo := false
+
+
+func _ready() -> void:
+	rng.seed = 20261211
+	_build_ground()
+	_build_decor()
+	_build_lights()
+	_build_atmosphere()
+	_build_entities()
+	_build_arena()
+	_build_camera()
+	_build_hud()
+	if FileAccess.file_exists("res://scripts/projectile.gd"):
+		_proj = load("res://scripts/projectile.gd")
+	for a in OS.get_cmdline_user_args():
+		if a == "--auto":
+			_auto = true
+		elif a == "--walk":
+			_auto = true
+			_walk = true
+		elif a == "--shop":
+			# 验收用：开局就把糖铺摊开，截 UI 图
+			_shop_demo = true
+			_candy = 40
+		elif a.begins_with("--gear"):
+			# 验收用：直接塞装备，看角色身上/弹道上有没有对应的变化。
+			#   --gear=boots,shield  只穿这两件
+			#   --gear=all           六件全上
+			_auto = true
+			_candy = 60
+			var parts := a.split("=")
+			var want: Array = []
+			if parts.size() > 1:
+				if String(parts[1]) == "all":
+					want = Items.ORDER.duplicate()
+				else:
+					want = String(parts[1]).split(",")
+			for id in want:
+				if Items.LIST.has(String(id)) and _owned.size() < Items.MAX_SLOTS:
+					_owned.append(String(id))
+		elif a.begins_with("--vat"):
+			# 存糖演示：把主角搬到 1 号糖罐边上并塞满口袋，用来截"液面在涨"的图。
+			# 正常游玩不会走这条路。
+			var parts := a.split("=")
+			_vat_demo = 0.0 if parts.size() < 2 else float(parts[1])
+	if _vat_demo >= 0.0 and _vats.size() > 0:
+		var v0: Node2D = _vats[0]
+		hero.position = v0.global_position + Vector2(58, 74)
+		_candy = 60
+		_vat_fill = _vat_demo
+		for vv in _vats:
+			vv.set("fill", _vat_fill)
+			vv.queue_redraw()
+		if camera != null:
+			camera.position = v0.global_position + Vector2(0, -40)
+		print("[VATDEMO] fill=", _vat_fill, " at ", v0.global_position)
+	_bind_gear()
+	_recalc_stats()
+	if _shop_demo and hud != null:
+		hud.open_shop(true)
+	print("[WORLD] v0.2 units=", 1 + creeps.size() + 1, " proj=", _proj != null,
+		" gear=", _owned)
+
+
+# ---------------------------------------------------------------- 装备
+func _bind_gear() -> void:
+	if hero == null:
+		return
+	_gear_fx = GearFx.new()
+	_gear_fx.name = "GearFx"
+	hero.add_child(_gear_fx)
+	if hud != null:
+		hud.item_buy.connect(buy)
+
+
+## 装备变动的唯一入口：重算加成 → 同步血上限 → 通知视觉层。
+## 所有战斗数值都从这里派生，所以买完立刻生效，不需要重启或重开一局。
+func _recalc_stats() -> void:
+	_stats = Items.stats(_owned)
+	if hero == null:
+		return
+	var new_max: float = Balance.HP["hero"] + float(_stats["hp"])
+	var gain: float = new_max - hero.max_hp
+	if gain > 0.0:
+		# 加血上限时当前血同步补上，否则买"生命 +220"当场看不出任何变化
+		hero.hp += gain
+	hero.max_hp = new_max
+	hero.hp = clampf(hero.hp, 0.0, hero.max_hp)
+	if _gear_fx != null:
+		_gear_fx.set_gear(_owned, _stats)
+	if hud != null:
+		hud.set_gear(_owned, _stats)
+
+
+## 买装备。返回 false 表示买不了（糖不够 / 格子满 / 已死），HUD 用返回值做反馈。
+func buy(id: String) -> bool:
+	if hero == null or hero.dead:
+		return false
+	if _owned.size() >= Items.MAX_SLOTS:
+		if hud != null:
+			hud.show_banner("装备栏已满")
+		return false
+	var it: Dictionary = Items.info(id)
+	if it.is_empty():
+		return false
+	var cost := int(it["cost"])
+	if _candy < cost:
+		if hud != null:
+			hud.show_banner("糖不够（需 %d）" % cost)
+		return false
+	_candy -= cost
+	_owned.append(id)
+	_recalc_stats()
+	# 买到的瞬间必须有反馈：脚下的环 + 身上炸开的糖屑 + 震一下
+	var col: Color = it["color"]
+	Fx.ring(self, hero.position, col, 88.0, 0.52)
+	Fx.burst(self, hero.position + Vector2(0, -float(hero.def["height"]) * 0.55), col, 20, 260.0)
+	_shake = maxf(_shake, 0.30)
+	if hud != null:
+		hud.show_banner("%s · 已装备" % String(it["name"]))
+	return true
+
+
+# ---- 派生数值：所有战斗代码都走这里，不再直接读 Balance ----
+func atk_dmg() -> float:
+	return Balance.HERO_ATK_DMG + float(_stats["atk"])
+
+
+func atk_cd() -> float:
+	return Balance.HERO_ATK_CD / (1.0 + float(_stats["as"]))
+
+
+func atk_range() -> float:
+	return Balance.HERO_ATK_RANGE + float(_stats["range"])
+
+
+func hero_speed() -> float:
+	return float(Balance.SPEED["hero"]) * (1.0 + float(_stats["ms"]))
+
+
+func hero_regen() -> float:
+	return Balance.HERO_REGEN + float(_stats["regen"])
+
+
+# ---------------------------------------------------------------- 地面
+func _build_ground() -> void:
+	ground = Sprite2D.new()
+	ground.name = "Ground"
+	ground.texture = load("res://assets/map/ground.png")
+	ground.centered = false
+	ground.z_index = -100
+	add_child(ground)
+
+
+# ---------------------------------------------------------------- 植被/碎石
+func _build_decor() -> void:
+	# 原来这里挂一个 Node2D 每帧重画 320 丛草 + 150 块石头，
+	# 实测 4638 个 draw call / proc 33ms / 30fps。
+	# 现在改成开场烘一张 2600x1700 的透明贴图，之后恒为 1 个 draw call。
+	decor = Sprite2D.new()
+	decor.name = "Decor"
+	decor.centered = false
+	decor.z_index = -90
+	decor.visible = false
+	add_child(decor)
+	_bake_decor()
+
+
+func _bake_decor() -> void:
+	var vp := SubViewport.new()
+	vp.size = Vector2i(int(WORLD.x), int(WORLD.y))
+	vp.transparent_bg = true
+	vp.disable_3d = true
+	vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	add_child(vp)
+	var layer := Node2D.new()
+	layer.set_script(load("res://scripts/decor.gd"))
+	vp.add_child(layer)
+	await RenderingServer.frame_post_draw
+	await RenderingServer.frame_post_draw
+	var img := vp.get_texture().get_image()
+	if img != null and not img.is_empty():
+		decor.texture = ImageTexture.create_from_image(img)
+		decor.visible = true
+		print("[DECOR] baked ", img.get_width(), "x", img.get_height())
+	vp.queue_free()
+
+
+# ---------------------------------------------------------------- 光照
+func _build_lights() -> void:
+	ambient = CanvasModulate.new()
+	ambient.name = "Ambient"
+	ambient.color = Color(0.92, 0.96, 0.90)
+	add_child(ambient)
+
+	for i in 3:
+		var p: Vector2 = [
+			Vector2(WORLD.x * 0.5, WORLD.y * 0.30),
+			Vector2(WORLD.x * 0.24, WORLD.y * 0.62),
+			Vector2(WORLD.x * 0.76, WORLD.y * 0.68),
+		][i]
+		_add_vat(p, i)
+
+
+func _add_vat(pos: Vector2, idx: int) -> void:
+	var root := Node2D.new()
+	root.name = "Vat%d" % idx
+	root.position = pos
+	add_child(root)
+
+	# 教训：之前 sprite scale 1.9 + PointLight texture_scale 2.6（≈665px）+ energy 1.6，
+	# 等于在场地中间糊了一坨芥末黄，主角走进去直接被吃掉。
+	# 光要“从罐口出来”，所以体积光收小、灯降到 1.0，亮度主要靠罐体自身。
+	var glow := Sprite2D.new()
+	glow.texture = _radial_texture(Color(1.0, 0.62, 0.24, 1.0), Color(1.0, 0.62, 0.24, 0.0), 256)
+	glow.scale = Vector2(1.05, 1.05)
+	glow.position = Vector2(0, -58)
+	glow.modulate = Color(1, 1, 1, 0.20)
+	glow.z_index = -80
+	root.add_child(glow)
+
+	var lamp := PointLight2D.new()
+	lamp.texture = glow.texture
+	lamp.color = Color(1.0, 0.60, 0.24)
+	lamp.energy = 0.85
+	lamp.texture_scale = 1.35
+	lamp.position = Vector2(0, -84)
+	lamp.z_index = 1
+	root.add_child(lamp)
+
+	var body := Node2D.new()
+	body.set_script(preload("res://scripts/vat_draw.gd"))
+	# 罐体按 1:1 画是 180px 高，比英雄还高一截，压到 0.82 才和人是同一个量级
+	body.scale = Vector2(0.82, 0.82)
+	body.z_index = 0
+	root.add_child(body)
+	_vats.append(body)
+
+
+func _radial_texture(inner: Color, outer: Color, size: int) -> GradientTexture2D:
+	var g := Gradient.new()
+	g.set_color(0, inner)
+	g.set_color(1, outer)
+	var t := GradientTexture2D.new()
+	t.width = size
+	t.height = size
+	t.fill = GradientTexture2D.FILL_RADIAL
+	t.fill_from = Vector2(0.5, 0.5)
+	t.fill_to = Vector2(0.99, 0.5)
+	t.gradient = g
+	return t
+
+
+# ---------------------------------------------------------------- 单位
+func _build_entities() -> void:
+	entities = Node2D.new()
+	entities.name = "Entities"
+	entities.y_sort_enabled = true          # 前后遮挡：脚下 y 小的画在后面
+	add_child(entities)
+
+	var center := Vector2(WORLD.x * 0.5, WORLD.y * 0.56)
+
+	hero = Unit.new()
+	hero.setup("hero", 0)
+	hero.position = center + Vector2(-90, 30)
+	entities.add_child(hero)
+	_add_hero_light(hero)
+
+	boss = Unit.new()
+	boss.setup("boss", 1)
+	boss.position = center + Vector2(268, 96)
+	entities.add_child(boss)
+	_attach_boss_ai()
+
+	# 五个小怪围成半弧：既要有包围感，又不能叠成一坨
+	var spots := [
+		Vector2(130, -110), Vector2(235, 30), Vector2(105, 150),
+		Vector2(-30, -150), Vector2(-140, 95),
+	]
+	for s in spots:
+		var c := Unit.new()
+		c.setup("creep", 1)
+		c.position = center + s
+		entities.add_child(c)
+		creeps.append(c)
+
+
+# ---------------------------------------------------------------- Boss 行为
+func _attach_boss_ai() -> void:
+	if boss == null or not ResourceLoader.exists("res://scripts/boss_ai.gd"):
+		return
+	boss_ai = BossAI.new()
+	boss.add_child(boss_ai)
+	boss_ai.setup(boss, hero)
+	boss_ai.telegraph.connect(_on_boss_telegraph)
+	boss_ai.strike.connect(_on_boss_strike)
+	boss_ai.enraged.connect(_on_boss_enraged)
+
+
+func _on_boss_telegraph(kind: String, pos: Vector2, radius: float, dur: float,
+		dir: Vector2) -> void:
+	# 前摇圈是"能不能躲开"的唯一信息来源，必须先出来
+	Telegraph.warn(self, pos, radius, dur, kind, dir)
+
+
+func _on_boss_strike(kind: String, pos: Vector2, radius: float, dmg: float) -> void:
+	if kind == "slam":
+		SkillFx.cast(self, "stone", pos, Vector2.DOWN, Color(0.88, 0.52, 0.26))
+	else:
+		var from := boss.position + Vector2(0, -float(boss.def["height"]) * 0.45)
+		Fx.burst(self, from, Color(1.0, 0.52, 0.26), 20, 340.0)
+		Fx.ring(self, boss.position, Color(1.0, 0.48, 0.24), 96.0, 0.34)
+
+	_shake = maxf(_shake, 1.0 if kind == "slam" else 0.7)
+	var reach := radius + float(hero.def["hurt_r"]) * 0.5
+	if hero.position.distance_to(pos) <= reach:
+		if kind == "charge":
+			hero.knock(hero.position - pos, 30.0)
+		_damage_hero(dmg, pos)
+
+
+func _on_boss_enraged() -> void:
+	Fx.ring(self, boss.position, Color(1.0, 0.24, 0.16), 220.0, 0.7)
+	Fx.burst(self, boss.position + Vector2(0, -80), Color(1.0, 0.32, 0.18), 30, 380.0)
+	if hud != null:
+		hud.feedback_hit()
+
+
+func _add_hero_light(u: Unit) -> void:
+	# 主角单独给一盏暖光：让"我在哪"一眼可辨，也给披风边缘一点轮廓光
+	var l := PointLight2D.new()
+	l.texture = _radial_texture(Color(1, 0.88, 0.70, 1.0), Color(1, 0.88, 0.70, 0.0), 256)
+	l.color = Color(1.0, 0.86, 0.66)
+	l.energy = 0.55
+	l.texture_scale = 1.1
+	l.position = Vector2(0, -46)
+	u.add_child(l)
+
+
+# ---------------------------------------------------------------- 相机
+func _build_camera() -> void:
+	camera = Camera2D.new()
+	camera.name = "Cam"
+	camera.limit_left = 0
+	camera.limit_top = 0
+	camera.limit_right = int(WORLD.x)
+	camera.limit_bottom = int(WORLD.y)
+	camera.zoom = Vector2(1.28, 1.28)
+	camera.position = hero.position + Vector2(0, -30)
+	add_child(camera)
+	camera.make_current()
+
+
+# ---------------------------------------------------------------- 氛围
+func _build_atmosphere() -> void:
+	var layer := CanvasLayer.new()
+	layer.name = "Atmosphere"
+	layer.layer = 50
+	add_child(layer)
+
+	var vig := TextureRect.new()
+	vig.texture = _radial_texture(Color(0, 0, 0, 0), Color(0.010, 0.014, 0.011, 0.48), 512)
+	vig.texture.fill_to = Vector2(1.0, 1.0)
+	vig.stretch_mode = TextureRect.STRETCH_SCALE
+	vig.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	vig.set_anchors_preset(Control.PRESET_FULL_RECT)
+	vig.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(vig)
+
+	var fog := ColorRect.new()
+	fog.color = Color(0.05, 0.11, 0.10, 0.035)
+	fog.set_anchors_preset(Control.PRESET_FULL_RECT)
+	fog.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(fog)
+
+
+# ---------------------------------------------------------------- HUD / 触屏
+func _build_arena() -> void:
+	# 场地危害：糖泉。不接管战斗，只负责"地面会咬人"这件事。
+	arena = Arena.new()
+	arena.name = "Arena"
+	arena.world = Rect2(Vector2.ZERO, WORLD)
+	arena.setup(Rect2(Vector2.ZERO, WORLD), hero)
+	arena.hazard.connect(_on_geyser)
+	add_child(arena)
+	print("[ARENA] geyser on")
+
+
+func _on_geyser(pos: Vector2, radius: float, dmg: float) -> void:
+	_shake = maxf(_shake, 0.55)
+	# 判定用椭圆：地面是压扁透视的，用正圆判会让"看起来已经出来"的位置照样挨打
+	var d := hero.position - pos
+	var flat := Vector2(d.x, d.y / 0.55)
+	if flat.length() <= radius + float(hero.def["hurt_r"]) * 0.4 and _invuln <= 0.0:
+		_damage_hero(dmg, pos)
+		hero.knock(hero.position - pos, 18.0)
+
+
+func _build_hud() -> void:
+	hud = Hud.new()
+	add_child(hud)
+	hud.move_dir.connect(func(v: Vector2) -> void: _joy = v)
+	hud.skill_pressed.connect(_on_skill_pressed)
+
+
+func _on_skill_pressed(idx: int) -> void:
+	match idx:
+		0:
+			_attack_now()
+		1:
+			_cast_skill("nova")
+		2:
+			_cast_skill("shield")
+		3:
+			_cast_skill("stone")
+
+
+func _attack_now() -> void:
+	if hero.dead or _atk_cd > 0.0:
+		return
+	var tgt := _nearest_enemy(hero.position, atk_range() * 1.15)
+	if tgt == null:
+		return
+	_atk_cd = atk_cd()
+	hero.face_to(tgt.position.x - hero.position.x)
+	# 拉弓 → 甩出去：普攻是全场最高频的动作，没有这一段就是"站着发光"
+	hero.swing(1.0)
+	_fire(hero, tgt)
+
+
+func _cast_skill(kind: String) -> void:
+	if hero.dead or float(_cd[kind]) > 0.0:
+		return
+	var s: Dictionary = Balance.SKILLS[kind]
+	_cd[kind] = float(s["cd"])
+	var dir := Vector2(hero.facing, 0.0)
+	# 施法也要有身体动作：先往后沉一下再前送，配合 SkillFx 的 0.2s 前摇
+	hero.swing(0.85)
+	SkillFx.cast(self, kind, hero.position, dir, s["color"])
+	_shake = maxf(_shake, 0.55 if kind != "shield" else 0.25)
+
+	if kind == "shield":
+		_shield_t = float(s["dur"])
+		return
+
+	# 判定跟着表现走：特效 0.20s 前摇之后才炸，伤害也在这里才结算。
+	# 如果判定和特效同时发生，玩家会觉得"圈还没到我就掉血了"。
+	await get_tree().create_timer(float(s["pre"])).timeout
+	if not is_inside_tree() or hero.dead:
+		return
+	var center := hero.position
+	if kind == "stone":
+		center += Vector2(hero.facing * 46.0, 0.0)
+	_aoe(center, float(s["radius"]), float(s["dmg"]), s["color"])
+
+
+func _aoe(center: Vector2, radius: float, dmg: float, color: Color) -> void:
+	for c in creeps:
+		if c.dead:
+			continue
+		if c.position.distance_to(center) <= radius + float(c.def["hurt_r"]) * 0.6:
+			var killed := c.take_hit(dmg)
+			c.knock(c.position - center, 14.0)
+			DmgText.pop(self, c.position + Vector2(0, -float(c.def["height"]) * 1.05), int(dmg), true)
+			if killed:
+				_on_kill(c)
+	if boss != null and is_instance_valid(boss) and not boss.dead:
+		if boss.position.distance_to(center) <= radius + float(boss.def["hurt_r"]) * 0.6:
+			var kb := boss.take_hit(dmg)
+			DmgText.pop(self, boss.position + Vector2(0, -float(boss.def["height"]) * 0.95), int(dmg), true)
+			if kb:
+				_on_kill(boss)
+
+
+func _on_kill(u: Unit) -> void:
+	var top := u.position + Vector2(0, -float(u.def["height"]) * 0.42)
+	Fx.burst(self, top, Color(1.0, 0.60, 0.26), 26, 330.0)
+	Fx.ring(self, u.position, Color(1.0, 0.66, 0.30), 88.0, 0.46)
+	creeps.erase(u)
+	# Boss 是全场最大的糖矿：不靠它，玩家很难在 18 颗的罐子前凑出装备钱
+	_candy += Balance.CANDY_BOSS if u == boss else Balance.CANDY_CREEP
+	# Boss 不销毁：留尸体当"已击杀"的地标；小兵淡出后回收
+	if u == boss:
+		u.modulate = Color(0.55, 0.50, 0.48, 1.0)
+		return
+	var t := u.create_tween()
+	t.tween_property(u, "modulate:a", 0.0, 0.45)
+	t.tween_callback(u.queue_free)
+
+
+# ---------------------------------------------------------------- 英雄受伤
+func _damage_hero(amount: float, from: Vector2) -> void:
+	if hero.dead or _invuln > 0.0:
+		return
+	var dmg := amount
+	if _shield_t > 0.0:
+		dmg *= (1.0 - Balance.SHIELD_CUT)
+	var killed := hero.take_hit(dmg)
+	hero.knock(hero.position - from, 9.0)
+	DmgText.pop(self, hero.position + Vector2(0, -float(hero.def["height"]) * 1.02),
+		int(dmg), false, Color(1.0, 0.42, 0.32))
+	if hud != null:
+		hud.feedback_hit()
+	if killed:
+		_dead_t = Balance.RESPAWN
+		hero.modulate = Color(1, 1, 1, 0.38)
+		Fx.burst(self, hero.position + Vector2(0, -40), Color(0.9, 0.3, 0.2), 24, 300.0)
+		_joy = Vector2.ZERO
+
+
+func _revive() -> void:
+	hero.dead = false
+	hero.hp = hero.max_hp * 0.6
+	hero.modulate = Color(1, 1, 1, 1)
+	hero.position = Vector2(WORLD.x * 0.5, WORLD.y * 0.56) + Vector2(-90, 30)
+	_invuln = 1.2
+	Fx.ring(self, hero.position, Color(0.55, 0.95, 0.55), 96.0, 0.5)
+	Fx.burst(self, hero.position + Vector2(0, -40), Color(0.6, 1.0, 0.6), 18, 200.0)
+
+
+# ---------------------------------------------------------------- 刷怪
+func _spawn_wave() -> void:
+	var alive := 0
+	for c in creeps:
+		if not c.dead:
+			alive += 1
+	if alive >= 8:
+		return
+	for i in randi_range(2, 3):
+		var a := randf() * TAU
+		var r := randf_range(520.0, 700.0)
+		var p := hero.position + Vector2(cos(a), sin(a) * 0.62) * r
+		p.x = clampf(p.x, 90.0, WORLD.x - 90.0)
+		p.y = clampf(p.y, 90.0, WORLD.y - 90.0)
+		var c := Unit.new()
+		c.setup("creep", 1)
+		c.position = p
+		entities.add_child(c)
+		creeps.append(c)
+		Fx.burst(self, p, Color(0.50, 0.72, 0.32), 9, 150.0)
+
+
+# ---------------------------------------------------------------- 主循环
+func _process(delta: float) -> void:
+	if hero == null:
+		return
+
+	# 计时器
+	for k: String in _cd.keys():
+		if float(_cd[k]) > 0.0:
+			_cd[k] = maxf(0.0, float(_cd[k]) - delta)
+	_atk_cd = maxf(0.0, _atk_cd - delta)
+	if not hero.dead and hero.hp < hero.max_hp:
+		hero.hp = minf(hero.max_hp, hero.hp + hero_regen() * delta)
+	_shield_t = maxf(0.0, _shield_t - delta)
+	_invuln = maxf(0.0, _invuln - delta)
+
+	if _auto:
+		_auto_t -= delta
+		if _auto_t <= 0.0:
+			_auto_t = 1.15
+			_auto_i = (_auto_i + 1) % 4
+			_on_skill_pressed(_auto_i)
+		# --walk：喂一个绕圈的虚拟摇杆，让主角自己走起来。
+		# 只为了截图/动图验收——静态画面看不出"有没有走路"，必须让它真的走。
+		if _walk:
+			_auto_clock += delta
+			_joy = Vector2(cos(_auto_clock * 0.7), sin(_auto_clock * 0.7)) * 0.9
+
+	_vat_step(delta)
+
+	# 刷怪
+	_wave_t -= delta
+	if _wave_t <= 0.0:
+		_wave_t = 4.6
+		_spawn_wave()
+
+	if hero.dead:
+		_dead_t -= delta
+		if _dead_t <= 0.0:
+			_revive()
+	else:
+		_hero_step(delta)
+		_creep_step(delta)
+
+	_separate()
+
+	# 相机软跟随
+	camera.position = camera.position.lerp(hero.position + Vector2(0, -30), 1.0 - pow(0.001, delta))
+	# 震屏叠在跟随之后：否则下一帧的 lerp 会把它吃掉
+	if _shake > 0.0:
+		_shake = maxf(0.0, _shake - delta * 4.2)
+		var s := _shake * _shake
+		camera.position += Vector2(randf_range(-1.0, 1.0), randf_range(-1.0, 1.0)) * s * 16.0
+	_sync_hud()
+
+
+func _hero_step(delta: float) -> void:
+	# 摇杆一推，就完全交给玩家：不再自动贴脸（手游里"和我抢方向"是最难受的）
+	# 移动要有惯性。以前是 position += 摇杆 * 速度，零加速零减速，
+	# 结果角色像被鼠标拖着走的贴图，看不出"在走路"。
+	# 现在：推杆 0.12s 到全速，松手 0.1s 滑停，转向也跟着速度走。
+	var want_vel: Vector2 = _joy * hero_speed()
+	if _joy.length() > 0.06:
+		_hero_vel = _hero_vel.lerp(want_vel, clampf(delta * 9.0, 0.0, 1.0))
+	else:
+		_hero_vel = _hero_vel.lerp(Vector2.ZERO, clampf(delta * 11.0, 0.0, 1.0))
+	if _hero_vel.length() > 2.0:
+		hero.position += _hero_vel * delta
+		hero.face_to(_hero_vel.x)
+		hero.position.x = clampf(hero.position.x, 40.0, WORLD.x - 40.0)
+		hero.position.y = clampf(hero.position.y, 40.0, WORLD.y - 40.0)
+		return
+
+	# 没推杆：自动靠近最近的敌人并平A（单机兜底，让画面一直有内容）
+	var tgt := _nearest_enemy(hero.position, 520.0)
+	if tgt == null:
+		return
+	var d := hero.position.distance_to(tgt.position)
+	hero.face_to(tgt.position.x - hero.position.x)
+	if d > atk_range() * 0.82:
+		hero.position = hero.position.move_toward(tgt.position, hero_speed() * delta)
+	if _atk_cd <= 0.0 and d <= atk_range():
+		_atk_cd = atk_cd()
+		_fire(hero, tgt)
+
+
+func _creep_step(delta: float) -> void:
+	# 小怪朝"自己那一侧的包围位"走，进入近战距离就砍
+	# 目标点不是英雄脚下，而是"从英雄指向自己"的方向上退 58px —— 五个小怪才会散成一圈
+	for c in creeps:
+		if c.dead:
+			continue
+		var away := c.position - hero.position
+		if away.length() < 1.0:
+			away = Vector2.RIGHT
+		var hold := hero.position + away.normalized() * 72.0
+		c.face_to(hero.position.x - c.position.x)
+		var dd := c.position.distance_to(hero.position)
+		if c.position.distance_to(hold) > 5.0 and dd > Balance.CREEP_ATK_RANGE:
+			# 走速度而不是 move_toward：直接改位置等于零转向半径，
+			# 每一帧都在硬拐，看起来就是"贴图沿折线滑行"。
+			var cv: Vector2 = c.get_meta("vel", Vector2.ZERO)
+			var want_dir: Vector2 = (hold - c.position).normalized()
+			cv = cv.lerp(want_dir * float(Balance.SPEED["creep"]), clampf(delta * 6.5, 0.0, 1.0))
+			c.set_meta("vel", cv)
+			c.position += cv * delta
+		else:
+			c.set_meta("atk", float(c.get_meta("atk", 0.0)) - delta)
+			if float(c.get_meta("atk")) <= 0.0 and dd <= Balance.CREEP_ATK_RANGE:
+				c.set_meta("atk", Balance.CREEP_ATK_CD)
+				c.swing(0.65)
+				_damage_hero(Balance.CREEP_ATK_DMG, c.position)
+
+
+func _vat_step(delta: float) -> void:
+	# 走到糖罐边上就自动存糖：不要求精确点击，手机上"点一下"永远是错的交互
+	if hero.dead or _candy <= 0:
+		return
+	for v in _vats:
+		if not is_instance_valid(v):
+			continue
+		if hero.position.distance_to(v.global_position) > VAT_RANGE:
+			continue
+		_dep_t -= delta
+		if _dep_t <= 0.0:
+			_dep_t = 0.20
+			_candy -= 1
+			_vat_fill = minf(1.0, _vat_fill + 1.0 / float(Balance.VAT_CAP))
+			Fx.pickup(self, hero.position + Vector2(0, -24), Color(1.0, 0.74, 0.30))
+			for vv in _vats:
+				if is_instance_valid(vv):
+					vv.set("fill", _vat_fill)
+					vv.queue_redraw()
+			if _vat_fill >= 1.0 and not _won:
+				_won = true
+				if hud != null:
+					hud.show_banner("夜宴已满 · 开席！")
+				_shake = 1.0
+				Fx.ring(self, hero.position, Color(1.0, 0.78, 0.32), 260.0, 0.8)
+		break
+
+
+func _sync_hud() -> void:
+	if hud == null:
+		return
+	hud.set_hp(hero.hp, hero.max_hp)
+	if boss != null and is_instance_valid(boss):
+		hud.set_boss_hp(boss.hp, boss.max_hp)
+	hud.set_cooldown(1, float(_cd["nova"]) / float(Balance.SKILLS["nova"]["cd"]))
+	hud.set_cooldown(2, float(_cd["shield"]) / float(Balance.SKILLS["shield"]["cd"]))
+	hud.set_cooldown(3, float(_cd["stone"]) / float(Balance.SKILLS["stone"]["cd"]))
+	hud.set_cooldown(0, _atk_cd / maxf(atk_cd(), 0.01))
+	hud.set_candy(_candy, _vat_fill)
+
+
+# ---------------------------------------------------------------- 攻击
+func _nearest_enemy(from: Vector2, max_d: float) -> Unit:
+	var best: Unit = null
+	var bd := max_d
+	for c in creeps:
+		if c.dead or not is_instance_valid(c):
+			continue
+		var d := from.distance_to(c.position)
+		if d < bd:
+			bd = d
+			best = c
+	if best == null and boss != null and is_instance_valid(boss) and not boss.dead:
+		var db := from.distance_to(boss.position)
+		if db < bd:
+			best = boss
+	return best
+
+
+func _fire(src: Unit, tgt: Unit) -> void:
+	if tgt == null or not is_instance_valid(tgt):
+		return
+	var from := src.position + Vector2(0, -def_height(src) * 0.55)
+	var to := tgt.position + Vector2(0, -def_height(tgt) * 0.5)
+	# 装备改的是"看得见的东西"：弹道粗细、颜色、拖尾长度。
+	# 焦糖重刃 = 更粗更沉的金光；跳跳糖 = 更细更急，命中炸成一簇糖屑。
+	var col := Color(1.0, 0.78, 0.36)
+	var rad := 6.4
+	var trail := 26.0
+	if _owned.has("blade"):
+		col = Color(1.0, 0.60, 0.20)
+		rad = 9.2
+		trail = 42.0
+	if _owned.has("pop"):
+		rad = maxf(rad - 1.4, 4.2)
+		trail += 10.0
+	if _proj != null:
+		var p = _proj.spawn(self, {
+			"from": from,
+			"to": to,
+			"target": tgt,
+			"speed": 1100.0,
+			"color": col,
+			"kind": "bolt",
+			"radius": rad,
+			"trail": trail,
+		})
+		if p != null and p.has_signal("impacted"):
+			p.impacted.connect(func(pos, t): _on_hit(pos, t, src))
+		return
+	# 弹道模块没就绪时的退化表现，保证画面不断
+	Fx.burst(self, to, Color(1.0, 0.78, 0.36), 10, 200.0)
+	_on_hit(to, tgt, src)
+
+
+func _on_hit(pos: Vector2, target: Node, src: Unit) -> void:
+	_hits += 1
+	if target == null or not is_instance_valid(target) or not (target is Unit):
+		return
+	var u := target as Unit
+	if u.dead:
+		return
+	# 命中反馈链：闪白（take_hit 内部）→ 击退 → 飘字 → 溅射
+	var dmg := atk_dmg()
+	var killed := u.take_hit(dmg)
+	u.knock(u.position - src.position, 8.0)
+	DmgText.pop(self, pos + Vector2(0, -12), int(dmg), false)
+	if _owned.has("blade"):
+		# 重刃：命中炸得更狠，多一圈冲击环
+		Fx.burst(self, pos, Color(1.0, 0.58, 0.20), 18, 285.0)
+		Fx.ring(self, pos, Color(1.0, 0.72, 0.32), 36.0, 0.22)
+	else:
+		Fx.burst(self, pos, Color(1.0, 0.55, 0.25), 11, 210.0)
+	if _owned.has("pop"):
+		# 跳跳糖：主目标身上炸出一簇糖屑，附近敌人吃 35% 溅射。
+		# 这一段让"买了跳跳糖"在清小兵时能被明显感觉到，而不只是攻速快一点。
+		Fx.burst(self, pos + Vector2(randf_range(-8.0, 8.0), randf_range(-12.0, -2.0)),
+			Color(1.0, 0.56, 0.74), 10, 210.0)
+		for c in creeps.duplicate():
+			if c == u or c.dead or not is_instance_valid(c):
+				continue
+			if c.position.distance_to(pos) <= 78.0:
+				if c.take_hit(dmg * 0.35):
+					_on_kill(c)
+	if killed:
+		_on_kill(u)
+
+
+func _separate() -> void:
+	var all: Array[Unit] = []
+	if not hero.dead:
+		all.append(hero)
+	for c in creeps:
+		if not c.dead and is_instance_valid(c):
+			all.append(c)
+	# Boss 也进推挤表：它 push_r=84，英雄会自然被顶到身前，不会"站进肚子里"
+	if boss != null and is_instance_valid(boss) and not boss.dead:
+		all.append(boss)
+	for i in all.size():
+		for j in range(i + 1, all.size()):
+			var a := all[i]
+			var b := all[j]
+			if not is_instance_valid(a) or not is_instance_valid(b):
+				continue
+			var d := a.position.distance_to(b.position)
+			var min_d: float = float(a.def["push_r"]) + float(b.def["push_r"])
+			if d < min_d and d > 0.001:
+				var push := (b.position - a.position) / d * (min_d - d) * 0.5
+				a.position -= push
+				b.position += push
+
+
+func def_height(u: Unit) -> float:
+	return float(u.def["height"])
+
+
+# ---------------------------------------------------------------- 验收接口
+func debug_state() -> Dictionary:
+	var units: Array = []
+	for c in creeps:
+		if is_instance_valid(c):
+			units.append(c.state())
+	return {
+		"fps": Engine.get_frames_per_second(),
+		"proc_ms": snappedf(Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0, 0.01),
+		"phys_ms": snappedf(Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0, 0.01),
+		"draw": Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),
+		"nodes": Performance.get_monitor(Performance.OBJECT_NODE_COUNT),
+		"fx_nodes": get_child_count(),
+		"hero": hero.state(),
+		"boss": boss.state() if is_instance_valid(boss) else null,
+		"creeps_alive": creeps.filter(func(c): return is_instance_valid(c) and not c.dead).size(),
+		"units": units.slice(0, 3),
+		"hits": _hits,
+		"proj_ready": _proj != null,
+		"hud": hud != null,
+		"joy": [snappedf(_joy.x, 0.01), snappedf(_joy.y, 0.01)],
+		"cd": [snappedf(float(_cd["nova"]), 0.01), snappedf(float(_cd["shield"]), 0.01),
+			snappedf(float(_cd["stone"]), 0.01)],
+		"shield": snappedf(_shield_t, 0.01),
+		"candy": _candy,
+		"vat": snappedf(_vat_fill, 0.01),
+		"won": _won,
+		"gear": _owned,
+		"stats": _stats,
+		"spd": snappedf(hero_speed(), 0.1),
+		"atk_cd": snappedf(atk_cd(), 0.001),
+		"atk_dmg": snappedf(atk_dmg(), 0.1),
+		"range": snappedf(atk_range(), 0.1),
+		"gear_trail": (_gear_fx._trail.size() if _gear_fx != null else -1),
+		"camera": [camera.position.x, camera.position.y],
+	}

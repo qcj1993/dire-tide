@@ -1,0 +1,373 @@
+class_name Unit
+extends Node2D
+## 单位基类：贴图 + 软投影 + 选中环 + 血条 + 三半径
+##
+## 为什么是三半径（旧工程最大的坑就是只有一个半径，选中圈比人大三倍）：
+##   hurt_r : 受击判定 —— 必须和贴图里"躯干"的可见轮廓对齐
+##   push_r : 推挤半径 —— 单位互相分离用，比受击半径略大，避免视觉重叠
+##   ring    : 选中环半径 = push_r，玩家看到的圈就是真实占位
+##
+## 锚点约定：position 就是"脚底"，贴图向上长。这样 y_sort 才有意义。
+
+const DEFS := Balance.UNITS
+
+var kind: String = "creep"
+var def: Dictionary = {}
+var team: int = 1              # 0 = 玩家方，1 = 敌方
+var hp: float = 100.0
+var max_hp: float = 100.0
+var facing: float = 1.0
+var dead: bool = false
+
+var _sprite: Sprite2D
+var _shadow: Sprite2D
+var _ring: Node2D
+var _bar: Node2D
+var _flash: float = 0.0
+var _t: float = 0.0
+var _knock := Vector2.ZERO       # 受击位移：只挪贴图，不动 position
+var _tint := Color(1, 1, 1)      # 队伍色调：主角原色，敌人往脏黄偏
+var _mark: Node2D
+var _hp_fx: float = 1.0          # 血条"残影"用的滞后值
+
+# ---- 程序化动作 ----
+# 贴图只有一帧，动作全靠顶点变形。所以这里维护的是"动作参数"，不是帧序号。
+var _mat: ShaderMaterial
+var _prev_pos := Vector2.ZERO
+var _has_prev := false
+var _vel := Vector2.ZERO         # 由位置差分算出来，不依赖外部喂
+var _phase := 0.0                # 走路相位
+var _step_side := 0              # 上一次落脚在哪一侧，用来触发扬尘
+var _lean := 0.0                 # 当前倾角（速度带来的）
+var _swing := 0.0                # 挥砍甩动（一次性的）
+var _sq := 1.0                   # 纵向压缩
+var _sq_impulse := 0.0           # 受击/落地的瞬时压缩
+var _bend_hit := 0.0             # 受击时整条身子被推开的横向弯曲（px），指数回落
+var _arm := 0.0                  # 上身的额外甩动（挥砍时手臂/武器那一下）
+
+static var _soft_dot: Texture2D
+
+
+# ---------------------------------------------------------------- 构建
+func setup(kind_name: String, team_id: int = 1) -> Unit:
+	kind = kind_name
+	def = DEFS[kind]
+	team = team_id
+	max_hp = Balance.HP.get(kind, 100.0)
+	hp = max_hp
+	_build()
+	return self
+
+
+func _build() -> void:
+	# 软投影：椭圆 + 中心到边缘渐隐。没有它，单位就是"贴"在图上，不是"站"在地上
+	_shadow = Sprite2D.new()
+	_shadow.texture = soft_dot()
+	_shadow.z_index = -2
+	_shadow.modulate = Color(0.02, 0.03, 0.02, 0.85)
+	var sr: float = def["push_r"] * def["shadow"] * 1.85
+	_shadow.scale = Vector2(sr / 64.0, sr * 0.40 / 64.0)
+	add_child(_shadow)
+
+	# 选中环（只有英雄有）：压扁成椭圆，画在脚下
+	if def["ring"]:
+		_ring = Node2D.new()
+		_ring.z_index = -1
+		_ring.scale = Vector2(1.0, 0.44)
+		_ring.set_meta("r", def["push_r"])
+		_ring.draw.connect(_draw_ring)
+		add_child(_ring)
+
+	# 本体
+	_sprite = Sprite2D.new()
+	_sprite.texture = load(def["tex"])
+	var h: float = def["height"]
+	var tex: Texture2D = _sprite.texture
+	var sc: float = h / float(tex.get_height())
+	_sprite.scale = Vector2(sc, sc)
+	_sprite.position = Vector2(0.0, -h * 0.5)
+	_sprite.z_index = 0
+	# 描边：暗场景里把角色从背景中拔出来（宽度按体型给，小兵不需要 2px）
+	# 轮廓光是"这人是立体的"的关键，按队伍给不同色温：
+	#   英雄 = 暖金（场地三盏灯的方向）、小兵 = 冷白（弱）、Boss = 暗橙（厚重）
+	var mat := ShaderMaterial.new()
+	# 一个着色器同时管：顶点变形（动作）+ 描边 + 轮廓光 + 闪白。
+	# Sprite2D 只能挂一个 material，所以不能再像以前那样描边一个、变形一个。
+	mat.shader = load("res://shaders/unit.gdshader")
+	mat.set_shader_parameter("half_h", tex.get_height() * 0.5)
+	mat.set_shader_parameter("width", 2.0 if kind == "hero" else 1.8)
+	mat.set_shader_parameter("strength", 0.9)
+	if kind == "hero":
+		mat.set_shader_parameter("rim_color", Color(1.0, 0.87, 0.60))
+		mat.set_shader_parameter("rim_strength", 0.88)
+		mat.set_shader_parameter("rim_width", 4.2)
+		mat.set_shader_parameter("foot_floor", 0.22)
+	elif kind == "boss":
+		mat.set_shader_parameter("rim_color", Color(1.0, 0.62, 0.30))
+		mat.set_shader_parameter("rim_strength", 0.34)
+		mat.set_shader_parameter("rim_width", 4.0)
+		mat.set_shader_parameter("foot_floor", 0.18)
+	else:
+		mat.set_shader_parameter("rim_color", Color(0.74, 0.90, 0.78))
+		mat.set_shader_parameter("rim_strength", 0.24)
+		mat.set_shader_parameter("rim_width", 2.6)
+		mat.set_shader_parameter("foot_floor", 0.16)
+	_mat = mat
+	_sprite.material = mat
+	add_child(_sprite)
+
+	# 队伍色调：主角保持原色，敌人整体推成"脏黄/褐"，跟主角的冷绿拉开。
+	# 改不了贴图，就改 modulate —— 这是最便宜也最有效的一招：
+	# 玩家扫一眼就能分清"我"和"怪"，比任何 UI 都直接。
+	if kind == "creep":
+		_tint = Color(1.45, 0.78, 0.62)
+	elif kind == "boss":
+		_tint = Color(1.20, 0.92, 0.84)
+	else:
+		_tint = Color(1.0, 1.0, 1.0)
+	_sprite.modulate = _tint
+
+	# 主角头顶的玩家标记：一个缓慢上下浮动的金色尖角
+	if kind == "hero":
+		_mark = Node2D.new()
+		_mark.z_index = 18
+		_mark.draw.connect(_draw_mark)
+		add_child(_mark)
+		_mark.queue_redraw()
+
+	# 血条
+	_bar = Node2D.new()
+	_bar.z_index = 20
+	_bar.draw.connect(_draw_bar)
+	add_child(_bar)
+
+
+# ---------------------------------------------------------------- 绘制
+func _draw_ring() -> void:
+	var r: float = _ring.get_meta("r", 24.0)
+	var col := Color(0.86, 1.00, 0.58, 0.92) if team == 0 else Color(0.95, 0.35, 0.30, 0.45)
+	_ring.draw_arc(Vector2.ZERO, r, 0.0, TAU, 56, col, 3.0, true)
+	_ring.draw_arc(Vector2.ZERO, r - 3.4, 0.0, TAU, 56, Color(col.r, col.g, col.b, col.a * 0.30), 1.4, true)
+	# 外侧一圈淡光：贴在暗地上像"地灯"，主角位置一眼可见
+	if team == 0:
+		_ring.draw_arc(Vector2.ZERO, r + 3.0, 0.0, TAU, 56, Color(col.r, col.g, col.b, 0.20), 5.0, true)
+
+
+func _draw_bar() -> void:
+	var w: float = 34.0 * def["bar"]
+	var h: float = 3.4 * def["bar"]
+	var top: float = -def["height"] - 7.0
+	var ratio: float = clampf(hp / max_hp, 0.0, 1.0)
+
+	# 底槽
+	_bar.draw_rect(Rect2(-w * 0.5 - 1.0, top - 1.0, w + 2.0, h + 2.0), Color(0.0, 0.0, 0.0, 0.55))
+	_bar.draw_rect(Rect2(-w * 0.5, top, w, h), Color(0.10, 0.11, 0.09, 0.85))
+
+	# 滞后白影：先把掉的血量留成灰白，再慢慢缩回去
+	if _hp_fx > ratio + 0.001:
+		_bar.draw_rect(Rect2(-w * 0.5 + w * ratio, top, w * (_hp_fx - ratio), h),
+			Color(0.92, 0.88, 0.80, 0.55))
+
+	# 血量条：玩家方绿、敌方红
+	var col := Color(0.44, 0.86, 0.38) if team == 0 else Color(0.86, 0.28, 0.22)
+	_bar.draw_rect(Rect2(-w * 0.5, top, w * ratio, h), col)
+	# 顶部高光，避免平涂
+	_bar.draw_rect(Rect2(-w * 0.5, top, w * ratio, h * 0.42), Color(1, 1, 1, 0.16))
+
+
+func _draw_mark() -> void:
+	# 金色尖角 + 底下一小段光柱：手机上一眼找到自己
+	var col := Color(1.0, 0.86, 0.42, 0.95)
+	_mark.draw_colored_polygon(PackedVector2Array([
+		Vector2(0, 10), Vector2(-9, -6), Vector2(9, -6),
+	]), col)
+	_mark.draw_line(Vector2(-6, -6), Vector2(6, -6), Color(1, 0.96, 0.78, 0.55), 1.6, true)
+
+
+static func soft_dot() -> Texture2D:
+	if _soft_dot == null:
+		var g := Gradient.new()
+		g.set_color(0, Color(1, 1, 1, 1))
+		g.set_color(1, Color(1, 1, 1, 0))
+		var t := GradientTexture2D.new()
+		t.width = 128
+		t.height = 128
+		t.fill = GradientTexture2D.FILL_RADIAL
+		t.fill_from = Vector2(0.5, 0.5)
+		t.fill_to = Vector2(1.0, 0.5)
+		t.gradient = g
+		_soft_dot = t
+	return _soft_dot
+
+
+# ---------------------------------------------------------------- 更新
+func _process(delta: float) -> void:
+	_t += delta
+	if delta <= 0.0:
+		return
+
+	# 速度用位置差分算：不管是谁在挪这个单位（摇杆、寻路、推挤、击退），
+	# 身体都会跟着动起来。这样加动作是一处改、全体受益。
+	if _has_prev:
+		_vel = _vel.lerp((position - _prev_pos) / delta, clampf(delta * 16.0, 0.0, 1.0))
+	_prev_pos = position
+	_has_prev = true
+	var spd: float = _vel.length()
+
+	# 走路相位：速度越快迈得越快（不是时间驱动，站着不动就不会原地踏步）
+	_phase += spd * delta * 0.055
+	var gait: float = clampf(spd / 210.0, 0.0, 1.0)
+
+	# 落脚检测：sin 过零就是一步踩下去，脚下扬一小撮尘
+	var side: int = 1 if sin(_phase) >= 0.0 else -1
+	if side != _step_side:
+		_step_side = side
+		if gait > 0.25:
+			_step_dust(gait)
+			_sq_impulse = minf(_sq_impulse + 0.10, 0.22)
+
+	# 呼吸：极小的纵向浮动，让静止的单位不死板（幅度按体型缩放）
+	var bob: float = def["bob"]
+	var step_bob: float = absf(sin(_phase)) * 2.4 * gait
+	# 击退衰减：只挪贴图，不改 position，避免和推挤/寻路互相拉扯
+	_knock = _knock.lerp(Vector2.ZERO, clampf(delta * 11.0, 0.0, 1.0))
+	_sprite.position.x = _knock.x
+	_sprite.position.y = -def["height"] * 0.5 + sin(_t * 2.1) * bob + step_bob + _knock.y
+
+	_apply_motion(delta, gait)
+
+	# 血条滞后值：被打掉的那一截先白一下再缩，比瞬间跳变有信息量
+	_hp_fx = lerpf(_hp_fx, hp_ratio(), clampf(delta * 3.2, 0.0, 1.0))
+	if absf(_hp_fx - hp_ratio()) > 0.002:
+		_bar.queue_redraw()
+
+	# 朝向
+	_sprite.flip_h = facing < 0.0
+
+	if _mark != null:
+		_mark.position = Vector2(0, -def["height"] - 26.0 + sin(_t * 2.6) * 3.0)
+
+
+
+# ---------------------------------------------------------------- 动作
+func _apply_motion(delta: float, gait: float) -> void:
+	if _mat == null:
+		return
+	# 倾角：往哪跑就往哪倾。注意 flip_h 把顶点镜像了，
+	# 所以局部角度要再乘一次 facing，世界里看过去才是"朝前进方向倒"。
+	# 分母取 300 而不是 430：角色跑起来大约 230，除 430 只剩 6 度，看不太出来。
+	# 现在满速大约 10~12 度，是"明显在跑"又不至于歪倒的量。
+	var want: float = clampf(_vel.x / 300.0, -1.0, 1.0) * 0.24
+	_lean = lerpf(_lean, want, clampf(delta * 10.0, 0.0, 1.0))
+
+	# 压缩：受击和落脚给一个瞬时凹，然后自己弹回来
+	_sq_impulse = maxf(0.0, _sq_impulse - delta * 1.15)
+	_bend_hit = lerpf(_bend_hit, 0.0, clampf(delta * 6.5, 0.0, 1.0))
+	_arm = lerpf(_arm, 0.0, clampf(delta * 7.5, 0.0, 1.0))
+	var sq: float = 1.0 - _sq_impulse + sin(_phase * 2.0) * 0.012 * gait
+	_sq = lerpf(_sq, sq, clampf(delta * 18.0, 0.0, 1.0))
+
+	_mat.set_shader_parameter("lean", (_lean + _swing) * facing)
+	_mat.set_shader_parameter("squash", _sq)
+
+	# 腿部摆动：脚往一边、髋往另一边，肩再回一点 —— 这一根正弦就是"迈步"的本体。
+	# 幅度按体型给（大块头腿短、摆得少），不然小兵会像在跳踢踏舞。
+	# 幅度按体型给（大块头腿短、摆得少），并且要换算回"贴图像素"：
+	# 着色器里的位移单位是贴图像素，而这里的 h 是屏幕像素，中间差一个 sprite.scale。
+	# 忘掉这一步的话，摆幅会被缩放系数吃掉一半以上（hero 是 0.46），
+	# 结果就是"明明写了动作，画面上一动不动"。
+	var h: float = float(def["height"])
+	var to_tex: float = 1.0 / maxf(_sprite.scale.x, 0.001)
+	var amp: float = h * 0.078 * gait * to_tex
+	_mat.set_shader_parameter("bend", sin(_phase) * amp + _bend_hit * to_tex * facing)
+	# 小腿甩动：二倍频，跟脚的方向差半拍，看起来才有"甩"而不只是"摆"
+	_mat.set_shader_parameter("knee", sin(_phase * 2.0 + 1.1) * amp * 0.42)
+	# 上身反向跟随 + 挥砍那一下的手臂甩动
+	_mat.set_shader_parameter("arm", -sin(_phase) * amp * 0.55 * facing + _arm * to_tex * facing)
+	_mat.set_shader_parameter("hip", 0.64)
+	if _flash > 0.0:
+		_flash = maxf(0.0, _flash - delta * 5.5)
+	_mat.set_shader_parameter("flash", _flash)
+
+
+func swing(power: float = 1.0) -> void:
+	# 挥砍：先用一个反向小角度"拉弓"，再快速甩出去，最后回正。
+	# 有没有这一段，就是"站着放技能"和"在打人"的区别。
+	if dead or _mat == null:
+		return
+	var t := create_tween()
+	t.set_parallel(true)
+	t.tween_property(self, "_swing", -0.26 * power, 0.07)
+	# 手臂比身子早半个身位动、也早收：拉弓时往回抽，甩出去时冲在前面
+	t.tween_property(self, "_arm", -float(def["height"]) * 0.06 * power, 0.06)
+	t.chain().tween_property(self, "_swing", 0.52 * power, 0.09)\
+		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	t.tween_property(self, "_arm", float(def["height"]) * 0.16 * power, 0.09)\
+		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	t.chain().tween_property(self, "_swing", 0.0, 0.17).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	t.tween_property(self, "_arm", 0.0, 0.17).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+
+
+func _step_dust(gait: float) -> void:
+	var host := get_parent()
+	if host == null:
+		return
+	Fx.step(host, position + Vector2(randf_range(-5.0, 5.0), -2.0),
+		float(def["push_r"]) * (0.42 + 0.36 * gait))
+
+
+func face_to(dir_x: float) -> void:
+	if absf(dir_x) > 1.0:
+		facing = 1.0 if dir_x > 0.0 else -1.0
+
+
+# ---------------------------------------------------------------- 战斗
+func take_hit(amount: float) -> bool:
+	if dead:
+		return false
+	hp -= amount
+	_flash = 1.0
+	_sq_impulse = minf(_sq_impulse + 0.20, 0.32)
+	_bar.queue_redraw()
+	if hp <= 0.0:
+		hp = 0.0
+		dead = true
+		return true
+	return false
+
+
+func knock(dir: Vector2, dist: float) -> void:
+	# 视觉击退：给一点位移和轻微上抬，读作"被打退半步"
+	if dead or dir.length() < 0.01:
+		return
+	var d := dir.normalized()
+	var k := dist / float(max(1.0, def["push_r"]))
+	_knock += Vector2(d.x, d.y - 0.35) * dist * clampf(k, 0.3, 1.6)
+	# 身子被推歪：脚下往被推的方向滑、上身反而留在原地（bend 的符号在着色器里就是这么分的），
+	# 比整张贴图平移多一点"被打到"的重量
+	_bend_hit = clampf(d.x, -1.0, 1.0) * float(def["height"]) * 0.10
+
+
+func pulse(strength: float = 1.0) -> void:
+	# 出手/施法的挤压反馈：一瞬间横向撑开再回弹，比"什么都不动"强得多
+	if dead or _sprite == null:
+		return
+	var base := Vector2(_sprite.scale.x, _sprite.scale.y)
+	var t := create_tween()
+	t.tween_property(_sprite, "scale", base * Vector2(1.0 + 0.10 * strength, 1.0 - 0.06 * strength), 0.05)
+	t.tween_property(_sprite, "scale", base, 0.14).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+
+
+func hp_ratio() -> float:
+	return clampf(hp / max_hp, 0.0, 1.0)
+
+
+func state() -> Dictionary:
+	return {
+		"kind": kind,
+		"team": team,
+		"pos": [position.x, position.y],
+		"hp": [hp, max_hp],
+		"hurt_r": def["hurt_r"],
+		"push_r": def["push_r"],
+	}
