@@ -78,6 +78,17 @@ var _restart_demo := -1.0
 # 0=还没开始 1=已提示移动 2=已提示击杀 3=已提示存糖 4=已提示商店 5=结束
 var _hint_stage := 0
 var _arrow: Node2D
+var _hitstop_until := 0          # 绝对毫秒；0 = 没在顿帧
+var _hitstops := 0               # 验收计数：确认顿帧真的触发过
+
+# ---- 通关机器人（--bot，只用于端到端验收）----
+# 它会自己打怪、攒糖、回罐存糖、够了就买装备。
+# 存在的意义：验证"这一局到底能不能赢、要多久赢"，
+# 单靠 --auto 只能证明画面不崩，证明不了核心循环闭合。
+var _bot := false
+var _bot_t := 0.0
+var _bot_i := 0
+var _bot_buys := 0
 
 
 func _ready() -> void:
@@ -87,6 +98,13 @@ func _ready() -> void:
 	_build_lights()
 	_build_atmosphere()
 	_build_entities()
+	# 糖罐是搭氛围时顺手摆的，那会儿 entities 还不存在，于是它们直接挂在根节点上，
+	# 永远画在所有单位之上——主角站到罐子边上会被整个罐子盖住，读起来像"钻进锅里"。
+	# 补一次 reparent 进 y_sort 层，前后遮挡才由脚下 y 决定。
+	for v in _vats:
+		var vr: Node = v.get_parent()
+		if vr != null and vr.get_parent() == self:
+			vr.reparent(entities, true)
 	_build_arena()
 	_build_camera()
 	_build_hud()
@@ -144,6 +162,9 @@ func _ready() -> void:
 			# 验收用：3.6s 后走一遍"再来一局"，确认场景真的重开了、
 			# 而且时间倍率被拉回 1.0（漏了这一步下一局会像在糖浆里走路）
 			_restart_demo = 3.6
+		elif a == "--bot":
+			# 端到端验收：一个会存糖、会买装备的机器人跑完整一局
+			_bot = true
 		elif a.begins_with("--tier"):
 			# 验收用：直接把时钟拨到第 N 波，看精英兵和加压提示
 			var parts2 := a.split("=")
@@ -245,6 +266,77 @@ func _update_arrow() -> void:
 	_arrow.position = hero.position + Vector2(0, -14)
 	_arrow.rotation = to.angle()
 	_arrow.queue_redraw()
+
+
+# ---------------------------------------------------------------- 顿帧
+## 打击感的最后一块：真正"重"的那一下，画面要停一瞬。
+## 只用在三个地方——落石命中、石像砸地、主角倒地。
+## 每次击杀都顿帧会变成卡顿：攻速 0.3 秒、顿 0.05 秒，等于全程慢了 17%，手感是"黏"不是"沉"。
+##
+## 计时用 Time.get_ticks_msec 而不是累加 delta：
+## 顿帧期间 delta 本身被缩到 0.06 倍，用 delta 计时会把自己拖成 16 倍长。
+func hitstop(dur := 0.05) -> void:
+	if _result != 0:
+		return
+	var now := Time.get_ticks_msec()
+	if _hitstop_until > 0:
+		_hitstop_until = maxi(_hitstop_until, now + int(dur * 1000.0))
+		return
+	_hitstop_until = now + int(dur * 1000.0)
+	_hitstops += 1
+	Engine.time_scale = 0.06
+
+
+func _tick_hitstop() -> void:
+	if _hitstop_until <= 0:
+		return
+	if Time.get_ticks_msec() < _hitstop_until:
+		return
+	_hitstop_until = 0
+	# 结算时的 0.35 倍慢动作不能被这里顶回 1.0，否则收尾那一下会突然加速
+	Engine.time_scale = 0.35 if _result != 0 else 1.0
+
+
+# ---------------------------------------------------------------- 通关机器人
+func _bot_step(delta: float) -> void:
+	_bot_t -= delta
+	if _bot_t > 0.0:
+		return
+	_bot_t = 0.30
+	# 1) 装备决策：口袋里有 8 颗以上、还有格子，就先买。
+	#    8 是刻意留的余量——手里一分不剩的话，被围住时没有任何翻盘手段。
+	if _candy >= 8 and _owned.size() < Items.MAX_SLOTS:
+		for id in Items.ORDER:
+			if not _owned.has(id):
+				if buy(String(id)):
+					_bot_buys += 1
+				break
+	# 2) 目的：有糖就回罐，没糖就去找人打
+	var goal := hero.position
+	if _candy > 0 and not _vats.is_empty():
+		var best: Node2D = null
+		var bd := 1e9
+		for v in _vats:
+			if not is_instance_valid(v):
+				continue
+			var dd := hero.position.distance_to(v.global_position)
+			if dd < bd:
+				bd = dd
+				best = v
+		if best != null:
+			goal = best.global_position
+	else:
+		var tgt := _nearest_enemy(hero.position, 900.0)
+		if tgt != null:
+			goal = tgt.position
+	var dv := goal - hero.position
+	_joy = Vector2.ZERO if dv.length() < 20.0 else dv.normalized()
+	# 3) 技能轮着放，模拟一个会按技能的玩家
+	_bot_i = (_bot_i + 1) % 4
+	if _bot_i > 0:
+		_on_skill_pressed(_bot_i)
+	else:
+		_attack_now()
 
 
 # ---------------------------------------------------------------- 新手引导
@@ -533,6 +625,12 @@ func _on_boss_strike(kind: String, pos: Vector2, radius: float, dmg: float) -> v
 		if kind == "charge":
 			hero.knock(hero.position - pos, 30.0)
 		_damage_hero(dmg, pos)
+		# 砸地这一下顿帧最重：它是全场唯一"来不及躲就只能吃"的招式，
+		# 停顿让玩家清楚意识到"我刚刚结结实实挨了一记"
+		if kind == "slam":
+			hitstop(0.07)
+		elif kind == "charge":
+			hitstop(0.045)
 
 
 func _on_boss_phase2() -> void:
@@ -687,6 +785,10 @@ func _cast_skill(kind: String) -> void:
 	if kind == "stone":
 		center += Vector2(hero.facing * 46.0, 0.0)
 	_aoe(center, float(s["radius"]), float(s["dmg"]), s["color"])
+	# 落石是大招，命中时顿一下才有"砸进去"的分量；
+	# 新星是清场技能、会连着打死一片，顿帧反而碍事，所以不顿。
+	if kind == "stone":
+		hitstop(0.055)
 
 
 func _aoe(center: Vector2, radius: float, dmg: float, color: Color) -> void:
@@ -756,6 +858,7 @@ func _damage_hero(amount: float, from: Vector2) -> void:
 		_hero_vel = Vector2.ZERO
 		_revives = maxi(0, _revives - 1)
 		Sfx.vibrate(90)
+		hitstop(0.11)
 		if _revives > 0:
 			_dead_t = Balance.RESPAWN
 		else:
@@ -822,6 +925,7 @@ func elite_chance() -> float:
 func _process(delta: float) -> void:
 	if hero == null:
 		return
+	_tick_hitstop()
 
 	# 局内时间与难度档位：结算之后就不再推进，
 	# 否则慢动作那 1.5 秒会把"用时"和档位继续往上算，结算数字是错的。
@@ -863,7 +967,9 @@ func _process(delta: float) -> void:
 			print("[RESTART] 场景重开，time_scale 复位前=", Engine.time_scale)
 			hud._restart()
 
-	if _auto:
+	if _bot:
+		_bot_step(delta)
+	elif _auto:
 		_auto_t -= delta
 		if _auto_t <= 0.0:
 			_auto_t = 1.15
@@ -1019,6 +1125,7 @@ func _finish(win: bool) -> void:
 	if _result != 0:
 		return
 	_result = 1 if win else 2
+	print("[RESULT] win=", win, " ", JSON.stringify(result_stats()), " buys=", _bot_buys)
 	Sfx.stop_bgm(1.2)
 	Sfx.play("win" if win else "lose", -3.0)
 	# 慢动作收尾：胜负那一下必须"停住"，否则旗子刚立起来小兵就糊脸上了。
@@ -1195,6 +1302,8 @@ func debug_state() -> Dictionary:
 			units.append(c.state())
 	return {
 		"fps": Engine.get_frames_per_second(),
+		"ts": snappedf(Engine.time_scale, 0.001),
+		"hs_n": _hitstops,
 		"proc_ms": snappedf(Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0, 0.01),
 		"phys_ms": snappedf(Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0, 0.01),
 		"draw": Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),
