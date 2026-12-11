@@ -39,7 +39,7 @@ jobs:
           path: |
             ~/godot-bin
             ~/Library/Application Support/Godot/export_templates
-          key: godot-${{ env.GODOT_VERSION }}-macos
+          key: godot-${{ env.GODOT_VERSION }}-macos-v2
 
       - name: 下载 Godot + 导出模板
         if: steps.cache-godot.outputs.cache-hit != 'true'
@@ -51,10 +51,15 @@ jobs:
           unzip -q /tmp/godot.zip -d ~/godot-bin
           curl -fL --retry 3 -o /tmp/templates.tpz "${BASE}/Godot_v${GODOT_VERSION}_export_templates.tpz"
           mkdir -p /tmp/tpl && unzip -q /tmp/templates.tpz -d /tmp/tpl
-          DEST="$HOME/Library/Application Support/Godot/export_templates/${GODOT_VERSION}"
+          # Godot 找模板时用的目录名是 "4.3.stable"（点），而下载包叫 "4.3-stable"（横杠）。
+          # 这两个字符串必须分清，装错目录会在导出时直接报：
+          #   No export template found at the expected path .../4.3.stable/ios.zip
+          TPL_VER="${GODOT_VERSION/-stable/.stable}"
+          DEST="$HOME/Library/Application Support/Godot/export_templates/${TPL_VER}"
           mkdir -p "$DEST"
           cp -R /tmp/tpl/templates/. "$DEST/"
-          echo "模板已安装："; ls "$DEST" | head -20
+          echo "模板已安装到 $DEST ："; ls "$DEST" | head -20
+          test -f "$DEST/ios.zip" || { echo "ios.zip 不在模板包里"; exit 1; }
 
       - name: 确认 Godot 可用
         run: |
