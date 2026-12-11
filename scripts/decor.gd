@@ -122,14 +122,18 @@ func _draw_syrup_pools() -> void:
 		var p := Vector2(rng.randf() * world.x, rng.randf() * world.y)
 		var rx := rng.randf_range(24.0, 68.0)
 		var ry := rx * rng.randf_range(0.28, 0.46)
-		# 外圈过渡：一个硬边多边形直接铺在暗地上就是"地贴"，
-		# 必须先铺一圈更淡更大的，边缘才有"渗进土里"的过渡。
-		draw_colored_polygon(_ellipse(p, rx * 1.22, ry * 1.22, 22),
-			Color(0.30, 0.15, 0.038, 0.14))
-		# 池底：外圈深、内圈亮，读作"糖浆积在凹处"
-		draw_colored_polygon(_ellipse(p, rx, ry, 22), Color(0.34, 0.155, 0.036, 0.52))
+		# 三层渐进过渡：单层淡外圈那版在暗地上还是硬边"地贴"，
+		# 因为 alpha 0.14 太淡看不见。三层从 0.08→0.16→0.30 逐级收紧，
+		# 边缘才真的像"渗进泥土"而不是"贴了张橙色纸"。
+		draw_colored_polygon(_ellipse(p, rx * 1.42, ry * 1.42, 24),
+			Color(0.26, 0.13, 0.035, 0.08))
+		draw_colored_polygon(_ellipse(p, rx * 1.18, ry * 1.18, 22),
+			Color(0.30, 0.145, 0.038, 0.16))
+		# 池底：外圈深、内圈亮，读作"糖浆积在凹处"。主池降到 0.44，
+		# 配合过渡层后不再是一整块实心橙色。
+		draw_colored_polygon(_ellipse(p, rx, ry, 22), Color(0.34, 0.155, 0.036, 0.44))
 		draw_colored_polygon(_ellipse(p + Vector2(0, -1.0), rx * 0.84, ry * 0.84, 20),
-			Color(0.44, 0.225, 0.055, 0.62))
+			Color(0.44, 0.225, 0.055, 0.56))
 		# 上缘一条亮弧：糖浆黏、反光强，这条弧是"湿"与"干"的分界线
 		var hi := PackedVector2Array()
 		for k in 13:

@@ -449,6 +449,12 @@ func _update_hints() -> void:
 		if _owned.size() > 0:
 			hud.show_hint("存满 %d 颗，夜宴就开席" % Balance.VAT_CAP, 3.4)
 			_hint_stage = 5
+	elif _hint_stage == 5:
+		# 连携是核心机制，但玩家不会自己发现：nova 挂霜后 stone 砸下去有 ×1.75。
+		# 放在买过装备之后、局面稳定时教，太早会被前几条引导淹没。
+		if _elapsed > 22.0:
+			hud.show_hint("糖霜新星裹住敌人 → 焦糖陨石砸下 = 脆裂 ×1.75", 3.8)
+			_hint_stage = 6
 
 
 # ---------------------------------------------------------------- 装备
@@ -1290,8 +1296,14 @@ func _update_occluders() -> void:
 
 func _occludes(u: Unit, hr: float) -> bool:
 	var dy: float = u.position.y - hero.position.y
-	# 只认"在我前面、且身体高度还盖着我"的：4px 容差避免同排抖动
-	if dy <= 4.0 or dy > float(u.def["height"]) * 1.10:
+	var uh: float = float(u.def["height"])
+	# 大体型（石像/精英）的身体向上盖得远：哪怕脚底和主角同排、甚至略靠后，
+	# 上半身也会把主角整张盖住。原来 dy<=4 一律不虚，导致被一圈怪围住时
+	# 正前方那只同排的大怪实心挡着，主角彻底消失。
+	# 小兵维持 4px 门槛，避免旁边路过的杂兵莫名其妙变半透明。
+	var big := u.kind == "boss" or u.kind == "brute"
+	var dy_min: float = -14.0 if big else 4.0
+	if dy <= dy_min or dy > uh * 1.10:
 		return false
 	return absf(u.position.x - hero.position.x) < float(u.def["push_r"]) * 0.85 + hr * 0.55
 
@@ -1623,6 +1635,7 @@ func debug_state() -> Dictionary:
 		"hero": hero.state(),
 		"boss": boss.state() if is_instance_valid(boss) else null,
 		"creeps_alive": creeps.filter(func(c): return is_instance_valid(c) and not c.dead).size(),
+		"brutes_alive": creeps.filter(func(c): return is_instance_valid(c) and not c.dead and c.kind == "brute").size(),
 		"units": units.slice(0, 3),
 		"hits": _hits,
 		"proj_ready": _proj != null,
