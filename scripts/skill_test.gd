@@ -1,5 +1,5 @@
 extends Node2D
-## 技能特效运行时验收：四招依次放，逐帧截图。
+## 技能特效运行时验收：三招依次放，逐帧截图。
 ##
 ## 验收点：
 ##   1) 前摇是否看得出来（不是一帧就炸）
@@ -14,10 +14,9 @@ var done := {}
 var log_hits: Array = []
 
 var plan := [
-	{"at": 0.25, "kind": "nova", "pos": Vector2(260, 420), "color": Color(0.48, 0.78, 1.0)},
-	{"at": 1.15, "kind": "shield", "pos": Vector2(560, 420), "color": Color(0.42, 0.82, 1.0)},
-	{"at": 2.05, "kind": "howl", "pos": Vector2(860, 420), "color": Color(1.0, 0.62, 0.26)},
-	{"at": 2.95, "kind": "stone", "pos": Vector2(1100, 420), "color": Color(0.72, 0.60, 0.38)},
+	{"at": 0.25, "kind": "nova", "pos": Vector2(260, 420), "color": Color(1.00, 0.62, 0.78)},
+	{"at": 1.15, "kind": "shield", "pos": Vector2(560, 420), "color": Color(0.58, 0.94, 0.84)},
+	{"at": 2.95, "kind": "stone", "pos": Vector2(1100, 420), "color": Color(0.98, 0.68, 0.30)},
 ]
 
 

@@ -89,11 +89,13 @@ func _build_bank() -> void:
 		var ns := _noise() * exp(-t * 30.0) * 0.30
 		return (sq + ns) * exp(-t * 15.0))
 
+	# 糖霜新星：低频炸开 + 一串高频沙沙（糖粒撒出去的质感）
 	_bank["nova"] = _synth(0.52, func(t: float, _d: float) -> float:
 		var whoosh := _noise() * exp(-t * 9.0) * 0.46
 		var thump := sin(_ph_exp(t, 150.0, 8.0)) * exp(-t * 7.0) * 0.55
 		var shimmer := sin(_ph_lin(t, 1250.0, 2700.0, 0.52)) * exp(-t * 11.0) * 0.20
-		return (whoosh + thump + shimmer) * 0.95)
+		var sugar := _noise() * exp(-t * 22.0) * 0.16
+		return (whoosh + thump + shimmer + sugar) * 0.95)
 
 	_bank["shield"] = _synth(0.42, func(t: float, _d: float) -> float:
 		var base := sin(_ph_lin(t, 300.0, 780.0, 0.42))

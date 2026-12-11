@@ -109,17 +109,20 @@ const ENEMY_ATK := {
 # dmg   : 伤害
 # radius: 作用半径
 const SKILLS := {
+	# 三招的配色按"糖果"取，且刻意避开场上已有的身份色：
+	# 主角绿 / 精英紫 / 投手青 / Boss 橙棕。
+	# nova=糖霜粉白（暖粉，和冷紫拉开） / shield=糖玻璃青（薄荷） / stone=焦糖金棕。
 	"nova": {
 		"cd": 6.0, "pre": 0.20, "dmg": 58.0, "radius": 168.0,
-		"color": Color(0.48, 0.78, 1.00),
+		"color": Color(1.00, 0.62, 0.78),
 	},
 	"shield": {
 		"cd": 10.0, "pre": 0.18, "dur": 4.0,
-		"color": Color(0.42, 0.82, 1.00),
+		"color": Color(0.58, 0.94, 0.84),
 	},
 	"stone": {
 		"cd": 8.0, "pre": 0.20, "dmg": 96.0, "radius": 132.0,
-		"color": Color(0.78, 0.64, 0.40),
+		"color": Color(0.98, 0.68, 0.30),
 	},
 }
 

@@ -643,7 +643,7 @@ func _draw_symbol(c: Vector2, r: float, idx: int, ready: bool) -> void:
 			_btn_layer.draw_line(c + Vector2(0, u * 0.55),
 				c + Vector2(0, u * 0.95), col, 2.4, true)
 		1:
-			# 新星：六角雪花
+			# 糖霜新星：六角结晶 + 四角的小糖粒，读起来是"撒开的糖霜"而不是雪花
 			for k in 3:
 				var ang := PI * float(k) / 3.0
 				var d := Vector2(cos(ang), sin(ang)) * u
@@ -654,6 +654,10 @@ func _draw_symbol(c: Vector2, r: float, idx: int, ready: bool) -> void:
 					var side := d.normalized().orthogonal() * u * 0.26
 					_btn_layer.draw_line(tip, back + side, col, 1.6, true)
 					_btn_layer.draw_line(tip, back - side, col, 1.6, true)
+			for k in 4:
+				var ang := PI * 0.25 + TAU * float(k) / 4.0
+				var gp := c + Vector2(cos(ang), sin(ang)) * u * 0.94
+				_btn_layer.draw_circle(gp, u * 0.12, hi)
 		2:
 			# 护盾：盾牌轮廓
 			var pts := PackedVector2Array([
@@ -666,14 +670,19 @@ func _draw_symbol(c: Vector2, r: float, idx: int, ready: bool) -> void:
 			_btn_layer.draw_line(c + Vector2(0, -u * 0.62), c + Vector2(0, u * 0.66),
 				Color(C_EDGE.r, C_EDGE.g, C_EDGE.b, a * 0.8), 1.8, true)
 		3:
-			# 裂地：三道向下裂开的折线
+			# 焦糖陨石：上方一块下落的糖块 + 落地溅开的糖浆
+			_btn_layer.draw_colored_polygon(PackedVector2Array([
+				c + Vector2(-u * 0.42, -u * 0.86), c + Vector2(u * 0.38, -u * 0.92),
+				c + Vector2(u * 0.52, -u * 0.22), c + Vector2(-u * 0.30, -u * 0.18),
+			]), hi)
+			_btn_layer.draw_polyline(PackedVector2Array([
+				c + Vector2(-u * 0.88, u * 0.22), c + Vector2(-u * 0.40, u * 0.40),
+				c + Vector2(0, u * 0.18), c + Vector2(u * 0.44, u * 0.40),
+				c + Vector2(u * 0.88, u * 0.20),
+			]), col, 2.2, true)
 			for k in range(-1, 2):
-				var p0: Vector2 = c + Vector2(float(k) * u * 0.56, -u * 0.86)
-				var p1: Vector2 = p0 + Vector2(float(k) * u * 0.16, u * 0.72)
-				var p2: Vector2 = p1 + Vector2(-float(k) * u * 0.26 + u * 0.10, u * 0.52)
-				_btn_layer.draw_polyline(PackedVector2Array([p0, p1, p2]), col, 2.2, true)
-			_btn_layer.draw_line(c + Vector2(-u * 0.92, -u * 0.92),
-				c + Vector2(u * 0.92, -u * 0.92), hi, 1.6, true)
+				_btn_layer.draw_line(c + Vector2(float(k) * u * 0.62, u * 0.30),
+					c + Vector2(float(k) * u * 0.78, u * 0.72), col, 1.6, true)
 
 
 # ---------------------------------------------------------------- 绘制：英雄血

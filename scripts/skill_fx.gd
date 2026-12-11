@@ -180,8 +180,6 @@ static func cast(parent: Node, kind: String, origin: Vector2, dir: Vector2, colo
 			_cast_nova(parent, origin, color)
 		"shield":
 			_cast_shield(parent, origin, color)
-		"howl":
-			_cast_howl(parent, origin, dir, color)
 		"stone":
 			_cast_stone(parent, origin, color)
 
@@ -232,7 +230,7 @@ static func _ring_wave(parent: Node, p: Vector2, color: Color, radius: float,
 	t.chain().tween_callback(r.queue_free)
 
 
-# ---------------------------------------------------------------- 冰霜新星
+# ---------------------------------------------------------------- 糖霜新星
 static func _cast_nova(parent: Node, p: Vector2, color: Color) -> void:
 	_pre_charge(parent, p, color, 0.20, 168.0)
 	_after(parent, 0.20, func() -> void: _burst_nova(parent, p, color))
@@ -260,12 +258,13 @@ static func _burst_nova(parent: Node, p: Vector2, color: Color) -> void:
 	_haze(parent, p, color, 230.0, 0.10, 0.30)
 	_ring_wave(parent, p, color, 116.0, 0.30, 0.05, 0.80)
 
-	# 碎冰四散
-	for i in range(14):
-		var a := TAU * float(i) / 14.0 + randf_range(-0.09, 0.09)
-		Fx.spark(parent, p, Vector2(cos(a), sin(a) * SQ), cold.lightened(0.35))
+	# 糖粒四散：糖霜炸开后溅出的糖砂，比碎冰更碎、更亮
+	for i in range(18):
+		var a := TAU * float(i) / 18.0 + randf_range(-0.12, 0.12)
+		Fx.spark(parent, p, Vector2(cos(a), sin(a) * SQ) * randf_range(0.8, 1.3),
+			cold.lightened(0.45))
 
-	# 余韵：地面留一圈冷痕慢慢褪
+	# 余韵：地面留一圈糖渍慢慢褪
 	var scar := _ring(parent, p, Color(color.r, color.g, color.b, 0.0), 150.0, SQ)
 	scar.scale *= 0.80
 	var st := scar.create_tween()
@@ -277,7 +276,7 @@ static func _burst_nova(parent: Node, p: Vector2, color: Color) -> void:
 	Fx.smoke(parent, p, cold, 30.0)
 
 
-# ---------------------------------------------------------------- 冰霜护盾（球壳）
+# ---------------------------------------------------------------- 糖玻璃护盾（球壳）
 static func _cast_shield(parent: Node, p: Vector2, color: Color) -> void:
 	_pre_charge(parent, p, color, 0.18, 96.0)
 	_after(parent, 0.18, func() -> void: _burst_shield(parent, p, color))
@@ -289,11 +288,11 @@ static func _burst_shield(parent: Node, p: Vector2, color: Color) -> void:
 	# 球是正圆（球体从略高处看仍是圆），只有贴地那一圈才压扁。
 	var c := p + Vector2(0, -56)
 	var R := 74.0
-	var ice := color.lightened(0.22)
+	var glass := color.lightened(0.22)
 	var deep := color.darkened(0.30)
 
 	# 地面接触环：先把"罩子站在地上"这件事交代清楚
-	var foot := _ring(parent, p, ice, 62.0, SQ)
+	var foot := _ring(parent, p, glass, 62.0, SQ)
 	foot.modulate.a = 0.0
 	var ft := foot.create_tween()
 	ft.set_parallel(true)
@@ -317,7 +316,7 @@ static func _burst_shield(parent: Node, p: Vector2, color: Color) -> void:
 	var radii := [0.82, 0.92, 1.0]
 	var alphas := [0.26, 0.44, 0.92]
 	for i in range(3):
-		var sh := _ring(parent, c, ice, R * float(radii[i]), 1.0)
+		var sh := _ring(parent, c, glass, R * float(radii[i]), 1.0)
 		var full := sh.scale
 		sh.scale = full * 0.55
 		sh.modulate.a = 0.0
@@ -335,7 +334,7 @@ static func _burst_shield(parent: Node, p: Vector2, color: Color) -> void:
 
 	# 两道反向旋转的经纬弧：让壳"在运转"，而不是一块静止玻璃
 	for k in range(2):
-		var garc := _arc(parent, c, Vector2.RIGHT, ice, R * 0.97, 1.45, 2.6, 1.0)
+		var garc := _arc(parent, c, Vector2.RIGHT, glass, R * 0.97, 1.45, 2.6, 1.0)
 		garc.modulate.a = 0.0
 		garc.rotation = float(k) * PI
 		var gt := garc.create_tween()
@@ -362,7 +361,7 @@ static func _burst_shield(parent: Node, p: Vector2, color: Color) -> void:
 	orbit.global_position = c
 	for i in range(8):
 		var a := TAU * float(i) / 8.0
-		var mote := _glow(orbit, Vector2(cos(a) * 66.0, sin(a) * 62.0), ice, 12.0)
+		var mote := _glow(orbit, Vector2(cos(a) * 66.0, sin(a) * 62.0), glass, 12.0)
 		mote.modulate.a = 0.0
 		var mt := mote.create_tween()
 		mt.set_parallel(true)
@@ -377,95 +376,22 @@ static func _burst_shield(parent: Node, p: Vector2, color: Color) -> void:
 
 	# 余韵：储能衰减 → 崩成晶片
 	_after(parent, 0.62, func() -> void:
-		Fx.burst(parent, c, ice, 16, 300.0)
+		Fx.burst(parent, c, glass, 16, 300.0)
 		for i in range(9):
 			var a := TAU * float(i) / 9.0 + randf_range(-0.2, 0.2)
 			var d := Vector2(cos(a), sin(a) * 0.74)
-			var shard := _glow(parent, c + d * 44.0, ice, 11.0)
-			var sst := shard.create_tween()
+			var sliver := _glow(parent, c + d * 44.0, glass, 11.0)
+			var sst := sliver.create_tween()
 			sst.set_parallel(true)
 			sst.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-			sst.tween_property(shard, "global_position", c + d * 122.0, 0.42)
-			sst.tween_property(shard, "modulate:a", 0.0, 0.42)
-			sst.tween_property(shard, "scale", shard.scale * 0.35, 0.42)
-			sst.chain().tween_callback(shard.queue_free)
+			sst.tween_property(sliver, "global_position", c + d * 122.0, 0.42)
+			sst.tween_property(sliver, "modulate:a", 0.0, 0.42)
+			sst.tween_property(sliver, "scale", sliver.scale * 0.35, 0.42)
+			sst.chain().tween_callback(sliver.queue_free)
 	)
 
 
-# ---------------------------------------------------------------- 战吼（定向声浪）
-static func _cast_howl(parent: Node, p: Vector2, dir: Vector2, color: Color) -> void:
-	var d := dir.normalized() if dir.length() > 0.01 else Vector2.RIGHT
-	_pre_charge(parent, p, color, 0.16, 78.0)
-	_after(parent, 0.16, func() -> void: _burst_howl(parent, p, d, color))
-
-
-static func _burst_howl(parent: Node, p: Vector2, d: Vector2, color: Color) -> void:
-	var hot := color.lightened(0.28)
-
-	# 胸口炸出的那一点亮：给"吼"一个发声源
-	var core := _glow(parent, p + Vector2(0, -40), Color(hot.r, hot.g, hot.b, 0.0), 46.0, 1.0)
-	var cs := core.scale
-	var ct := core.create_tween()
-	ct.set_parallel(true)
-	ct.tween_property(core, "modulate:a", 0.30, 0.04)
-	ct.tween_property(core, "scale", cs * 1.55, 0.22)
-	ct.chain().tween_property(core, "modulate:a", 0.0, 0.18)
-	ct.chain().tween_callback(core.queue_free)
-
-	# 四道弧从近到远推出去：越远越宽越淡，形成"吼出去"的层次
-	for i in range(3):
-		var rad := 56.0 + float(i) * 32.0
-		# 头一道要厚：声浪有"前锋"，后两道只是余波
-		var w: float = [13.0, 6.0, 3.5][i]
-		var arc := _arc(parent, p, d, hot, rad, 1.36, w)
-		arc.modulate.a = 0.0
-		arc.scale = Vector2(0.74, 0.74)
-		var at := arc.create_tween()
-		at.set_parallel(true)
-		at.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-		at.tween_interval(float(i) * 0.042)
-		at.tween_property(arc, "modulate:a", 0.95 - float(i) * 0.16, 0.05)
-		at.tween_property(arc, "scale", Vector2(1.30, 1.30), 0.32 + float(i) * 0.05)
-		at.chain().tween_property(arc, "modulate:a", 0.0, 0.16)
-		at.chain().tween_callback(arc.queue_free)
-
-	# 锥形气浪：粒子铺在扇形里，比三条弧线更能表达方向
-	var pm := ParticleProcessMaterial.new()
-	var ang := d.angle()
-	pm.direction = Vector3(cos(ang), sin(ang) * 0.7, 0)
-	pm.spread = 26.0
-	pm.initial_velocity_min = 380.0
-	pm.initial_velocity_max = 620.0
-	pm.gravity = Vector3(0, 0, 0)
-	pm.scale_min = 0.10
-	pm.scale_max = 0.26
-	var g := Gradient.new()
-	g.set_color(0, Color(1, 1, 1, 1))
-	g.set_color(1, Color(1, 1, 1, 0))
-	var gt := GradientTexture1D.new()
-	gt.gradient = g
-	pm.color_ramp = gt
-	pm.color = hot
-	var parts := GPUParticles2D.new()
-	parts.process_material = pm
-	parts.texture = _dot_tex()
-	parts.amount = 22
-	parts.lifetime = 0.34
-	parts.one_shot = true
-	parts.explosiveness = 0.92
-	parts.top_level = true
-	parts.z_index = Z
-	parent.add_child(parts)
-	parts.global_position = p + Vector2(0, -30)
-	parts.emitting = true
-	Fx.auto_free(parts, parts.lifetime + 0.30)
-
-	# 脚下只留一层薄霾。上一版两团 33px 的褐云把角色糊成泥人，
-	# 而弧线是 z=62、尘是 z=-50，叠起来就是"人站在雾里"。
-	_haze(parent, p, color, 150.0, 0.10, 0.26)
-
-
-# ---------------------------------------------------------------- 裂地（石系）
+# ---------------------------------------------------------------- 焦糖陨石（砸落）
 static func _cast_stone(parent: Node, p: Vector2, color: Color) -> void:
 	_pre_charge(parent, p, color, 0.20, 124.0)
 	_after(parent, 0.20, func() -> void: _burst_stone(parent, p, color))
@@ -488,22 +414,22 @@ static func _burst_stone(parent: Node, p: Vector2, color: Color) -> void:
 	_ring_wave(parent, p, color, 132.0, 0.34, 0.0, 0.85)
 	_haze(parent, p, color, 230.0, 0.16, 0.30)
 
-	# 裂纹：8~10 条，长短不一，一半带分叉
+	# 焦糖裂纹：8~10 条，长短不一，一半带分叉——砸下来的糖块裂开的样子
 	var n := randi_range(8, 10)
 	for i in range(n):
 		var a := TAU * float(i) / float(n) + randf_range(-0.14, 0.14)
 		var length := randf_range(72.0, 128.0)
-		# 裂纹是土石被撬开的反光，不是白色蜘蛛腿：暖沙色，只比本体亮一点
+		# 裂纹是焦糖断面的反光，不是白色蜘蛛腿：暖糖色，只比本体亮一点
 		_crack(parent, p, a, length, color.lightened(0.10))
 		if randf() < 0.55:
 			var fork_a := a + randf_range(-0.40, 0.40)
 			_crack(parent, p + Vector2(cos(a), sin(a) * SQ) * length * 0.55,
 				fork_a, length * randf_range(0.30, 0.52), color.lightened(0.02))
 
-	# 碎石
+	# 糖块碎粒
 	Fx.burst(parent, p, rock.lightened(0.20), 14, 290.0)
 
-	# 余韵：薄尘
+	# 余韵：糖霜薄雾
 	for i in range(3):
 		var off := Vector2(randf_range(-30, 30), randf_range(-6, 8))
 		Fx.smoke(parent, p + off, rock, 22.0)
