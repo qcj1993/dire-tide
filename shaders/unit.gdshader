@@ -21,7 +21,7 @@ shader_type canvas_item;
 // 注意：Godot 4 的 fragment 里不能 return，只能走 if/else 赋值。
 
 uniform float half_h = 64.0;                        // 贴图一半高度（局部空间）
-uniform float lean : hint_range(-0.8, 0.8) = 0.0;   // 前倾 / 挥砍（弧度），绕脚底转
+uniform float lean : hint_range(-1.7, 1.7) = 0.0;   // 前倾 / 挥砍 / 倒地（弧度），绕脚底转
 uniform float squash : hint_range(0.5, 1.7) = 1.0;  // 纵向压缩比
 uniform float flash : hint_range(0.0, 1.5) = 0.0;   // 受击闪白
 

@@ -44,6 +44,8 @@ var _sq := 1.0                   # 纵向压缩
 var _sq_impulse := 0.0           # 受击/落地的瞬时压缩
 var _bend_hit := 0.0             # 受击时整条身子被推开的横向弯曲（px），指数回落
 var _arm := 0.0                  # 上身的额外甩动（挥砍时手臂/武器那一下）
+var _dying := false              # die() 只执行一次
+const FALLEN := -1.48            # 倒地角度（局部，实际世界角度再乘 facing）
 
 static var _soft_dot: Texture2D
 
@@ -257,8 +259,11 @@ func _apply_motion(delta: float, gait: float) -> void:
 	# 所以局部角度要再乘一次 facing，世界里看过去才是"朝前进方向倒"。
 	# 分母取 300 而不是 430：角色跑起来大约 230，除 430 只剩 6 度，看不太出来。
 	# 现在满速大约 10~12 度，是"明显在跑"又不至于歪倒的量。
-	var want: float = clampf(_vel.x / 300.0, -1.0, 1.0) * 0.24
-	_lean = lerpf(_lean, want, clampf(delta * 10.0, 0.0, 1.0))
+	#
+	# 死亡时改由 FALLEN 驱动：绕脚底转到 85 度左右，整个人横躺下去。
+	# 之前是 modulate 淡出 —— 那读作"被删除了"，不是"被打死了"。
+	var want: float = FALLEN if dead else clampf(_vel.x / 300.0, -1.0, 1.0) * 0.24
+	_lean = lerpf(_lean, want, clampf(delta * (5.2 if dead else 10.0), 0.0, 1.0))
 
 	# 压缩：受击和落脚给一个瞬时凹，然后自己弹回来
 	_sq_impulse = maxf(0.0, _sq_impulse - delta * 1.15)
@@ -348,8 +353,36 @@ func knock(dir: Vector2, dist: float) -> void:
 	_bend_hit = clampf(d.x, -1.0, 1.0) * float(def["height"]) * 0.10
 
 
-func pulse(strength: float = 1.0) -> void:
-	# 出手/施法的挤压反馈：一瞬间横向撑开再回弹，比"什么都不动"强得多
+## 倒地。take_hit 只负责扣血和置 dead，真正的"倒下"在这里 ——
+## 目的是让死亡读作"被打死了"，而不是"贴图被删了"。
+## 角度由 _apply_motion 每帧朝 FALLEN 收敛，跟复活共用同一条通道。
+func die() -> void:
+	if _dying:
+		return
+	_dying = true
+	dead = true
+	if _bar != null:
+		_bar.visible = false
+	if _mark != null:
+		_mark.visible = false
+	# 最后一口气：往身后再滑半步，配合横向弯曲，落地才不显得"原地趴下"
+	_knock += Vector2(-facing * 9.0, -4.0)
+	_sq_impulse = 0.0
+	_flash = 0.85
+
+
+## 站起来。角度不在这里 tween，交给 _apply_motion 的 lerp 收敛 ——
+## 两条路同时写 _lean 会互相打架，静止时又被 lerp 吃掉，表现为"复活没有动作"。
+func rise() -> void:
+	_dying = false
+	dead = false
+	if _bar != null:
+		_bar.visible = true
+	if _mark != null:
+		_mark.visible = true
+
+
+func pulse(strength: float = 1.0) -> void:	# 出手/施法的挤压反馈：一瞬间横向撑开再回弹，比"什么都不动"强得多
 	if dead or _sprite == null:
 		return
 	var base := Vector2(_sprite.scale.x, _sprite.scale.y)

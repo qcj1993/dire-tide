@@ -59,6 +59,7 @@ var _owned: Array[String] = []
 var _stats := {"ms": 0.0, "as": 0.0, "atk": 0.0, "hp": 0.0, "regen": 0.0, "range": 0.0}
 var _gear_fx: GearFx
 var _shop_demo := false
+var _die_demo := -1.0        # >0 时倒计时，到点把主角打死（截图验倒地用）
 
 
 func _ready() -> void:
@@ -83,6 +84,9 @@ func _ready() -> void:
 			# 验收用：开局就把糖铺摊开，截 UI 图
 			_shop_demo = true
 			_candy = 40
+		elif a == "--die":
+			# 验收用：1.2s 后把主角打死，看倒地姿势
+			_die_demo = 1.2
 		elif a.begins_with("--gear"):
 			# 验收用：直接塞装备，看角色身上/弹道上有没有对应的变化。
 			#   --gear=boots,shield  只穿这两件
@@ -540,12 +544,15 @@ func _on_kill(u: Unit) -> void:
 	creeps.erase(u)
 	# Boss 是全场最大的糖矿：不靠它，玩家很难在 18 颗的罐子前凑出装备钱
 	_candy += Balance.CANDY_BOSS if u == boss else Balance.CANDY_CREEP
-	# Boss 不销毁：留尸体当"已击杀"的地标；小兵淡出后回收
+	u.die()
 	if u == boss:
+		# Boss 不销毁：留尸体当"已击杀"的地标
 		u.modulate = Color(0.55, 0.50, 0.48, 1.0)
 		return
+	# 小兵：先倒地停一拍，让人看清"是倒下的"，再淡出回收
 	var t := u.create_tween()
-	t.tween_property(u, "modulate:a", 0.0, 0.45)
+	t.tween_interval(0.50)
+	t.tween_property(u, "modulate:a", 0.0, 0.38)
 	t.tween_callback(u.queue_free)
 
 
@@ -564,13 +571,15 @@ func _damage_hero(amount: float, from: Vector2) -> void:
 		hud.feedback_hit()
 	if killed:
 		_dead_t = Balance.RESPAWN
-		hero.modulate = Color(1, 1, 1, 0.38)
+		hero.die()
+		# 不再整体压暗：倒地这个动作本身就是"死了"的信号，
+		# 再叠一层 38% 透明度只会让人觉得"模型丢了"
 		Fx.burst(self, hero.position + Vector2(0, -40), Color(0.9, 0.3, 0.2), 24, 300.0)
 		_joy = Vector2.ZERO
 
 
 func _revive() -> void:
-	hero.dead = false
+	hero.rise()
 	hero.hp = hero.max_hp * 0.6
 	hero.modulate = Color(1, 1, 1, 1)
 	hero.position = Vector2(WORLD.x * 0.5, WORLD.y * 0.56) + Vector2(-90, 30)
@@ -615,6 +624,11 @@ func _process(delta: float) -> void:
 		hero.hp = minf(hero.max_hp, hero.hp + hero_regen() * delta)
 	_shield_t = maxf(0.0, _shield_t - delta)
 	_invuln = maxf(0.0, _invuln - delta)
+
+	if _die_demo > 0.0:
+		_die_demo -= delta
+		if _die_demo <= 0.0 and not hero.dead:
+			_damage_hero(99999.0, hero.position + Vector2(140.0, 20.0))
 
 	if _auto:
 		_auto_t -= delta
