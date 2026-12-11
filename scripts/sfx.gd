@@ -108,6 +108,14 @@ func _build_bank() -> void:
 		var crack := _noise() * exp(-t * 60.0) * 0.40
 		return rumble + grit + crack)
 
+	# 连携「焦糖脆裂」：糖壳碎开的清脆崩裂——高频金属感瞬态 + 下滑的玻璃碎尾。
+	# 和 stone 的闷响拉开：闷响是"砸下去"，这个是"碎开来"。
+	_bank["shatter"] = _synth(0.34, func(t: float, _d: float) -> float:
+		var crack := _noise() * exp(-t * 42.0) * 0.52
+		var glass := sin(_ph_lin(t, 2400.0, 620.0, 0.30)) * exp(-t * 12.0) * 0.34
+		var chime := sin(_ph_lin(t, 3200.0, 1800.0, 0.22)) * exp(-t * 20.0) * 0.18
+		return crack + glass + chime)
+
 	_bank["deposit"] = _synth(0.17, func(t: float, _d: float) -> float:
 		return sin(_ph_lin(t, 430.0, 940.0, 0.17)) * exp(-t * 15.0) * 0.40)
 

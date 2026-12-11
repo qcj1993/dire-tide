@@ -52,6 +52,10 @@ uniform float foot_floor : hint_range(-0.5, 1.0) = 0.0;
 // 所以任何透明度、染色都必须在这里做。
 uniform float fade : hint_range(0.0, 1.0) = 1.0;
 
+// 糖霜标记（nova 挂上，stone 引爆）：把敌人染成粉白糖壳，边缘结晶发亮。
+// 和受击闪白区分开——闪白是暖白一瞬，糖霜是持续几秒的粉白+结晶点。
+uniform float sugar : hint_range(0.0, 1.0) = 0.0;
+
 void vertex() {
 	float foot_y = half_h;
 
@@ -131,6 +135,20 @@ void fragment() {
 	// 玩家第一反应是贴图坏了。0.55 是"亮了一下"和"变成剪影"的分界线。
 	if (flash > 0.001) {
 		outc.rgb = mix(outc.rgb, vec3(1.0, 0.95, 0.88), clamp(flash, 0.0, 1.0) * 0.55);
+	}
+
+	// 糖霜：粉白糖壳覆盖 + 结晶亮点。要点是"还能看出是什么怪"——
+	// 只往粉白混 62%，不洗成纯白；再按 UV 撒几粒结晶高光，读作裹了层糖霜。
+	if (sugar > 0.001 && outc.a > 0.05) {
+		// 只混 0.40：再高就把怪洗成白剪纸，看不出原本是哪种敌人。
+		// 糖霜是"裹了一层"不是"换了个模型"，原图的明暗必须留着。
+		outc.rgb = mix(outc.rgb, vec3(1.0, 0.80, 0.88), 0.40 * sugar);
+		// 结晶亮点：UV 网格上取少量固定点位，不随时间闪（避免像噪点抖动）
+		vec2 cell = floor(wuv * vec2(9.0, 13.0));
+		float h = fract(sin(dot(cell, vec2(12.9898, 78.233))) * 43758.5453);
+		if (h > 0.93) {
+			outc.rgb = mix(outc.rgb, vec3(1.0, 0.99, 1.0), 0.55 * sugar);
+		}
 	}
 
 	// 透视时不要"整体调淡变鬼影"：透明度降一半的同时把不透明部分压向剪影色，

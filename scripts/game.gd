@@ -73,6 +73,8 @@ var _win_demo := -1.0
 var _lose_demo := -1.0
 var _elite_demo := false
 var _spit_demo := false
+var _combo_demo := false          # 连携验收：定时放 nova→stone，展示挂霜与脆裂
+var _combo_t := 0.0
 var _restart_demo := -1.0
 
 # ---- 新手引导 ----
@@ -91,6 +93,7 @@ var _record := false             # 机器人局是否写存档（默认否，避
 var _demo_run := false           # 验收演示局：伪造胜负，一律不写存档
 var _bot_t := 0.0
 var _bot_i := 0
+var _bot_combo_step := 0         # 机器人连招决策计数器
 var _bot_buys := 0
 var _bot_gear_n := 2             # 机器人要买几件装备（--botbuy=N）
 
@@ -166,6 +169,11 @@ func _ready() -> void:
 			# 验收用：三只投手排成一列，检查青色辨识度与弹道可读性
 			_demo_run = true
 			_spit_demo = true
+		elif a == "--combo":
+			# 验收用：主角周围放一圈小兵，按 nova→stone 顺序自动放招，
+			# 分别截"糖霜挂上"和"焦糖脆裂"两个瞬间
+			_demo_run = true
+			_combo_demo = true
 		elif a == "--elite":
 			# 验收用：在主角旁边固定放两只精英兵 + 两只小兵，
 			# 用来确认"紫调 + 放大"这套区分在真实场景里真的看得出来
@@ -239,6 +247,16 @@ func _ready() -> void:
 				44.0 + float(i) * 58.0)
 			entities.add_child(c2)
 			creeps.append(c2)
+	if _combo_demo:
+		# 一圈小兵围在主角周围：nova 能一次挂上多个，stone 再一次脆裂多个
+		for i in 6:
+			var a := TAU * float(i) / 6.0
+			var cc := Unit.new()
+			cc.setup("creep", 1)
+			cc.position = hero.position + Vector2(cos(a) * 96.0, sin(a) * 70.0)
+			entities.add_child(cc)
+			creeps.append(cc)
+		_combo_t = 0.0
 	print("[WORLD] v0.2 units=", 1 + creeps.size() + 1, " proj=", _proj != null,
 		" gear=", _owned)
 
@@ -331,6 +349,16 @@ func _tick_hitstop() -> void:
 
 
 # ---------------------------------------------------------------- 通关机器人
+## 场上是否还有挂着糖霜的敌人——机器人据此决定要不要补 stone 吃脆裂。
+func _any_sugared() -> bool:
+	for c in creeps:
+		if not c.dead and c.is_sugared():
+			return true
+	if boss != null and is_instance_valid(boss) and not boss.dead and boss.is_sugared():
+		return true
+	return false
+
+
 func _bot_step(delta: float) -> void:
 	_bot_t -= delta
 	if _bot_t > 0.0:
@@ -379,11 +407,20 @@ func _bot_step(delta: float) -> void:
 			goal = tgt.position
 	var dv := goal - hero.position
 	_joy = Vector2.ZERO if dv.length() < 20.0 else dv.normalized()
-	# 3) 技能轮着放，模拟一个会按技能的玩家
-	_bot_i = (_bot_i + 1) % 4
-	if _bot_i > 0:
-		_on_skill_pressed(_bot_i)
+	# 3) 技能决策，模拟一个"会连招且会保命"的玩家。
+	#    优先级：护盾保命 > stone 吃脆裂 > nova 挂霜 > 普攻。
+	#    护盾必须独立判断——之前把它塞进连招循环，结果只有 nova 和 stone
+	#    同时冷却好时才可能放盾，机器人几乎不开盾、复活 3 次。那是机器人蠢，
+	#    不是游戏难。真人绝不会因为要放连招就不开盾。
+	if _shield_t <= 0.0 and float(_cd["shield"]) <= 0.0:
+		_cast_skill("shield")
+	elif float(_cd["stone"]) <= 0.0 and _any_sugared():
+		_cast_skill("stone")   # 有糖霜目标就砸，吃 ×1.75 脆裂
+	elif float(_cd["nova"]) <= 0.0 and _bot_combo_step % 2 == 0:
+		_bot_combo_step += 1
+		_cast_skill("nova")    # 隔一次决策挂一次霜，给 stone 留目标
 	else:
+		_bot_combo_step += 1
 		_attack_now()
 
 
@@ -868,6 +905,17 @@ func _cast_skill(kind: String) -> void:
 		_shield_t = float(s["dur"])
 		return
 
+	# 连携②「糖霜护佑」：护盾还挂着时放 nova，范围放大 + 护盾续时。
+	# 判定放在前摇之前——按下的那一刻护盾在就是在，不因 0.2s 后护盾恰好到期而失效。
+	var guard := false
+	var radius := float(s["radius"])
+	if kind == "nova" and _shield_t > 0.0:
+		guard = true
+		radius *= float(Balance.COMBO["guard_radius_mul"])
+		_shield_t += float(Balance.COMBO["guard_shield_add"])
+		DmgText.label(self, hero.position + Vector2(0, -float(hero.def["height"]) - 34.0),
+			"糖霜护佑", Color(0.62, 1.0, 0.90))
+
 	# 判定跟着表现走：特效 0.20s 前摇之后才炸，伤害也在这里才结算。
 	# 如果判定和特效同时发生，玩家会觉得"圈还没到我就掉血了"。
 	await get_tree().create_timer(float(s["pre"])).timeout
@@ -876,29 +924,71 @@ func _cast_skill(kind: String) -> void:
 	var center := hero.position
 	if kind == "stone":
 		center += Vector2(hero.facing * 46.0, 0.0)
-	_aoe(center, float(s["radius"]), float(s["dmg"]), s["color"])
+	var shattered := _aoe(center, radius, float(s["dmg"]), s["color"], kind)
 	# 落石是大招，命中时顿一下才有"砸进去"的分量；
-	# 新星是清场技能、会连着打死一片，顿帧反而碍事，所以不顿。
+	# 脆裂连携额外再顿一拍——糖壳碎开的瞬间值得让玩家看清。
 	if kind == "stone":
-		hitstop(0.055)
+		hitstop(0.055 if shattered == 0 else 0.10)
 
 
-func _aoe(center: Vector2, radius: float, dmg: float, color: Color) -> void:
+## 范围结算。kind 决定这一招和糖霜标记的关系：
+##   nova  → 给命中目标挂糖霜（不额外增伤）
+##   stone → 命中已挂糖霜的目标触发「焦糖脆裂」：伤害 ×1.75 + 溅射 + 提示
+## 返回触发脆裂的目标数（供验收与顿帧使用）。
+func _aoe(center: Vector2, radius: float, dmg: float, color: Color, kind: String = "") -> int:
+	var shatters := 0
+	var shatter_pos := Vector2.ZERO
+	var has_shatter := false
 	for c in creeps:
 		if c.dead:
 			continue
 		if c.position.distance_to(center) <= radius + float(c.def["hurt_r"]) * 0.6:
-			var killed := c.take_hit(dmg)
+			var hit_dmg := dmg
+			var do_shatter := false
+			if kind == "stone" and c.consume_sugar():
+				do_shatter = true
+				hit_dmg *= float(Balance.COMBO["shatter_mul"])
+				shatters += 1
+			elif kind == "nova":
+				c.sugarcoat(float(Balance.COMBO["sugar_dur"]))
+			var killed := c.take_hit(hit_dmg)
 			c.knock(c.position - center, 14.0)
-			DmgText.pop(self, c.position + Vector2(0, -float(c.def["height"]) * 1.05), int(dmg), true)
+			DmgText.pop(self, c.position + Vector2(0, -float(c.def["height"]) * 1.05), int(hit_dmg), do_shatter)
+			if do_shatter and not has_shatter:
+				# 一整次 stone 只放一次爆裂和提示：6 个目标各放一次会把画面
+				# 叠成 6 层发光环 + 6 个重叠的"焦糖脆裂"，反而看不清发生了什么。
+				shatter_pos = c.position
+				has_shatter = true
 			if killed:
 				_on_kill(c)
 	if boss != null and is_instance_valid(boss) and not boss.dead:
 		if boss.position.distance_to(center) <= radius + float(boss.def["hurt_r"]) * 0.6:
-			var kb := boss.take_hit(dmg)
-			DmgText.pop(self, boss.position + Vector2(0, -float(boss.def["height"]) * 0.95), int(dmg), true)
+			var hit_dmg := dmg
+			var do_shatter := false
+			if kind == "stone" and boss.consume_sugar():
+				do_shatter = true
+				hit_dmg *= float(Balance.COMBO["shatter_mul"])
+				shatters += 1
+			elif kind == "nova":
+				boss.sugarcoat(float(Balance.COMBO["sugar_dur"]))
+			var kb := boss.take_hit(hit_dmg)
+			DmgText.pop(self, boss.position + Vector2(0, -float(boss.def["height"]) * 0.95), int(hit_dmg), do_shatter)
+			if do_shatter and not has_shatter:
+				shatter_pos = boss.position
+				has_shatter = true
 			if kb:
 				_on_kill(boss)
+	if has_shatter:
+		_combo_shatter(shatter_pos, color)
+	return shatters
+
+
+## 焦糖脆裂：糖壳崩开的爆裂特效 + 连携提示 + 音效。
+## 伤害已经在 _aoe 里结算，这里只负责"让这一下读起来不一样"。
+func _combo_shatter(pos: Vector2, color: Color) -> void:
+	SkillFx.shatter(self, pos, color)
+	DmgText.label(self, pos + Vector2(0, -46.0), "焦糖脆裂", Color(1.0, 0.78, 0.36))
+	Sfx.play("shatter", -2.0, 0.92)
 
 
 func _on_kill(u: Unit) -> void:
@@ -1077,6 +1167,16 @@ func _process(delta: float) -> void:
 			print("[RESTART] 场景重开，time_scale 复位前=", Engine.time_scale)
 			hud._restart()
 
+	if _combo_demo:
+		_combo_t += delta
+		# 1.0s：nova 挂霜；2.4s：stone 脆裂（间隔够长，截图能分开看两个阶段）
+		if _combo_t >= 1.0 and _combo_t - delta < 1.0:
+			_cd["nova"] = 0.0
+			_cast_skill("nova")
+		if _combo_t >= 2.4 and _combo_t - delta < 2.4:
+			_cd["stone"] = 0.0
+			_cast_skill("stone")
+			print("[COMBO] stone 释放，糖霜目标应触发脆裂")
 	if _bot:
 		_bot_step(delta)
 	elif _auto:

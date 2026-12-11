@@ -24,6 +24,7 @@ var _shadow: Sprite2D
 var _ring: Node2D
 var _bar: Node2D
 var _flash: float = 0.0
+var _sugar_t: float = 0.0            # 糖霜标记剩余秒数：>0 表示被 nova 裹住，stone 命中会脆裂
 var _t: float = 0.0
 var _knock := Vector2.ZERO       # 受击位移：只挪贴图，不动 position
 var _tint := Color(1, 1, 1)      # 队伍色调：主角原色，敌人往脏黄偏
@@ -340,6 +341,15 @@ func _apply_motion(delta: float, gait: float) -> void:
 		_flash = maxf(0.0, _flash - delta * 5.5)
 	_mat.set_shader_parameter("flash", _flash)
 
+	# 糖霜：倒计时 + 最后 0.8 秒渐隐（不是到点突然消失，那会看不出"快没了"）。
+	# uniform 只在变化时写，避免每帧 set_shader_parameter。
+	if _sugar_t > 0.0:
+		_sugar_t = maxf(0.0, _sugar_t - delta)
+		var sv: float = clampf(_sugar_t / 0.8, 0.0, 1.0)
+		_mat.set_shader_parameter("sugar", sv)
+		if _sugar_t <= 0.0:
+			_mat.set_shader_parameter("sugar", 0.0)
+
 
 func swing(power: float = 1.0) -> void:
 	# 挥砍：先用一个反向小角度"拉弓"，再快速甩出去，最后回正。
@@ -373,6 +383,28 @@ func face_to(dir_x: float) -> void:
 
 
 # ---------------------------------------------------------------- 战斗
+## 裹上糖霜（nova 命中时调用）。duration 秒后自动褪去。
+## 重复挂会刷新时长，不叠加增伤——连携收益来自"nova→stone"的顺序，不是堆层数。
+func sugarcoat(duration: float) -> void:
+	if dead:
+		return
+	_sugar_t = maxf(_sugar_t, duration)
+	_mat.set_shader_parameter("sugar", clampf(_sugar_t / 0.8, 0.0, 1.0))
+
+
+func is_sugared() -> bool:
+	return _sugar_t > 0.0 and not dead
+
+
+## 吃掉糖霜（stone 命中时调用）。返回 true 表示这次触发了脆裂连携。
+func consume_sugar() -> bool:
+	if not is_sugared():
+		return false
+	_sugar_t = 0.0
+	_mat.set_shader_parameter("sugar", 0.0)
+	return true
+
+
 func take_hit(amount: float) -> bool:
 	if dead:
 		return false
@@ -422,6 +454,9 @@ func die() -> void:
 func rise() -> void:
 	_dying = false
 	dead = false
+	_sugar_t = 0.0
+	if _mat != null:
+		_mat.set_shader_parameter("sugar", 0.0)
 	if _bar != null:
 		_bar.visible = true
 	if _mark != null:
@@ -473,4 +508,5 @@ func state() -> Dictionary:
 		"dead": dead,
 		"lean": snappedf(_lean, 0.01),
 		"bend": snappedf(_bend_hit, 0.1),
+		"sugar": snappedf(_sugar_t, 0.01),
 	}

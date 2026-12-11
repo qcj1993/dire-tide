@@ -490,3 +490,28 @@ static func _crack(parent: Node, from: Vector2, angle: float, length: float,
 		t2.chain().tween_callback(n.queue_free)
 
 
+
+# ---------------------------------------------------------------- 连携：焦糖脆裂
+## stone 命中糖霜目标时触发。要比单招"炸"一档，但更短促——
+## 连携是即时奖励，不是新的大招，拖久了会盖住后续战斗。
+static func shatter(parent: Node, p: Vector2, color: Color) -> void:
+	var hot := Color(1.0, 0.94, 0.74)
+	# 糖壳崩开的亮核：一闪即逝，不给它时间烧白
+	var core := _glow(parent, p + Vector2(0, -6), hot, 26.0)
+	core.modulate.a = 0.0
+	var ct := core.create_tween()
+	ct.set_parallel(true)
+	ct.tween_property(core, "modulate:a", 0.72, 0.025)
+	ct.tween_property(core, "scale", core.scale * 1.9, 0.18)
+	ct.chain().tween_property(core, "modulate:a", 0.0, 0.10)
+	ct.chain().tween_callback(core.queue_free)
+
+	# 碎裂双环：外圈焦糖金、内圈糖霜白，错时外扩读作"壳一层层炸开"
+	_ring_wave(parent, p, hot, 96.0, 0.26, 0.0, 1.0)
+	_ring_wave(parent, p, Color(1.0, 0.80, 0.92), 66.0, 0.20, 0.03, 0.85)
+
+	# 糖块崩碎：比 nova 的糖砂更大、更集中
+	for i in range(12):
+		var a := TAU * float(i) / 12.0 + randf_range(-0.16, 0.16)
+		Fx.spark(parent, p, Vector2(cos(a), sin(a) * SQ) * randf_range(1.0, 1.5),
+			hot if i % 2 == 0 else color.lightened(0.35))
