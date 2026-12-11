@@ -51,6 +51,7 @@ var _pulse_amt := 0.0             # 出手/受击的挤压量，时间驱动
 var _rim_base := 0.0              # 轮廓光基准强度（透视时要在它之上加码）
 var _rim_w := 3.0                 # 轮廓光基准宽度
 var _xray := false                # 是否被身前单位挡住，正在"透视"
+var _ghost := false               # 自己是否正挡在主角身前（需要变虚）
 
 static var _soft_dot: Texture2D
 
@@ -110,8 +111,10 @@ func _build() -> void:
 		# 结果就是"玩家找不到自己在哪"。Dota2 里所有英雄都带强轮廓光不是审美，
 		# 是功能性的：任何背景、任何特效下面都必须能一眼认出自己。
 		mat.set_shader_parameter("rim_color", Color(1.0, 0.90, 0.62))
-		mat.set_shader_parameter("rim_strength", 1.20)
-		mat.set_shader_parameter("rim_width", 5.6)
+		# 1.20 会把整个人洗成灰白（斗篷的绿色几乎消失），
+		# 但 0.88 又太弱、暗处只剩一团影子。0.98 / 4.6 是"有轮廓"和"还是绿的"交界。
+		mat.set_shader_parameter("rim_strength", 0.98)
+		mat.set_shader_parameter("rim_width", 4.6)
 		mat.set_shader_parameter("foot_floor", 0.22)
 	elif kind == "boss":
 		mat.set_shader_parameter("rim_color", Color(1.0, 0.62, 0.30))
@@ -147,6 +150,10 @@ func _build() -> void:
 		# 之前给 (1.05,0.70,1.42) 出来是橄榄色——因为绿通道没降够，
 		# 视觉上只是"一件更脏的绿衣服"，完全起不到优先目标的作用。
 		_tint = Color(1.45, 0.48, 1.72)
+	elif kind == "spitter":
+		# 荧光蓝：不能偏绿——主角的斗篷就是绿的，青绿在暗场里会和"自己"糊在一起。
+		# 场上唯一的高饱和冷蓝，才是"远处有东西在扔你"的最快识别信号。
+		_tint = Color(0.34, 0.94, 1.66)
 	elif kind == "boss":
 		_tint = Color(1.20, 0.92, 0.84)
 	elif kind == "hero":
@@ -425,6 +432,16 @@ func pulse(strength: float = 1.0) -> void:
 	# 出手/施法/受击的挤压反馈：只累加一个量，实际形变在 _process 里统一施加。
 	# 这样不管调用多密，形变上限都被钉死在 10%~30%，不会累积。
 	_pulse_amt = maxf(_pulse_amt, clampf(strength, 0.0, 3.0))
+
+
+## 挡在主角身前的单位会被调用这个，把自己变虚。
+## 反过来做（把主角变透明）是错的：玩家必须永远看到"完整的自己"，
+## 只有挡路的障碍需要让开。0.42 是"还能看出是什么怪、但能看见后面的人"。
+func set_ghost(v: bool) -> void:
+	if v == _ghost or _mat == null:
+		return
+	_ghost = v
+	_mat.set_shader_parameter("fade", 0.42 if v else 1.0)
 
 
 ## 被身前的大单位（石像）挡住时打开"透视"。

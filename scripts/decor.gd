@@ -32,8 +32,11 @@ func _draw() -> void:
 
 	_draw_stains()
 	_draw_roots()
+	_draw_trampled()
+	_draw_syrup_pools()
 	_draw_stones()
 	_draw_debris()
+	_draw_candy_scatter()
 	_draw_grass()
 
 
@@ -97,6 +100,59 @@ func _draw_roots() -> void:
 		# 裂纹内侧的一点亮边，读起来是"裂开的缝"而不是"画的黑线"
 		if rng.randf() < 0.4:
 			draw_polyline(pts, Color(0.40, 0.38, 0.28, 0.10), 1.0, true)
+
+
+# ---------------------------------------------------------------- 踩踏痕迹
+## 地面不能"到处都是草"——宴席在这里开过、仗在这里打过，
+## 中间那块地应该是被踩实、被糖浆泡过的。这一层只做"压实"，不除草。
+func _draw_trampled() -> void:
+	for i in 80:
+		var p := Vector2(rng.randf() * world.x, rng.randf() * world.y)
+		var r := rng.randf_range(26.0, 92.0)
+		draw_colored_polygon(_ellipse(p, r, r * rng.randf_range(0.34, 0.56), 18),
+			Color(0.075, 0.070, 0.048, rng.randf_range(0.09, 0.22)))
+
+
+# ---------------------------------------------------------------- 糖浆池
+## 全场唯一"有镜面反光"的地面元素。
+## 暗绿褐的地面上，一片湿漉漉的琥珀色糖浆立刻能把层次拉开——
+## 它比再加一百块石头都有效，因为石头和地面的明度是同一个区间。
+func _draw_syrup_pools() -> void:
+	for i in 44:
+		var p := Vector2(rng.randf() * world.x, rng.randf() * world.y)
+		var rx := rng.randf_range(24.0, 68.0)
+		var ry := rx * rng.randf_range(0.28, 0.46)
+		# 外圈过渡：一个硬边多边形直接铺在暗地上就是"地贴"，
+		# 必须先铺一圈更淡更大的，边缘才有"渗进土里"的过渡。
+		draw_colored_polygon(_ellipse(p, rx * 1.22, ry * 1.22, 22),
+			Color(0.30, 0.15, 0.038, 0.14))
+		# 池底：外圈深、内圈亮，读作"糖浆积在凹处"
+		draw_colored_polygon(_ellipse(p, rx, ry, 22), Color(0.34, 0.155, 0.036, 0.52))
+		draw_colored_polygon(_ellipse(p + Vector2(0, -1.0), rx * 0.84, ry * 0.84, 20),
+			Color(0.44, 0.225, 0.055, 0.62))
+		# 上缘一条亮弧：糖浆黏、反光强，这条弧是"湿"与"干"的分界线
+		var hi := PackedVector2Array()
+		for k in 13:
+			var a := PI * (0.16 + 0.56 * float(k) / 12.0)
+			hi.append(p + Vector2(cos(a) * rx * 0.76, sin(a) * ry * 0.76))
+		draw_polyline(hi, Color(1.0, 0.80, 0.40, 0.34), 2.0, true)
+		# 镜面高光：一两个小亮点足够，多了就成"油亮"
+		draw_circle(p + Vector2(-rx * 0.28, -ry * 0.32), rng.randf_range(1.6, 3.4),
+			Color(1.0, 0.94, 0.74, 0.50))
+
+
+# ---------------------------------------------------------------- 散落的糖
+## 成簇而不是均匀撒：糖是"掉下来的"，不是"长在地上的"。
+func _draw_candy_scatter() -> void:
+	for cl in 30:
+		var c0 := Vector2(rng.randf() * world.x, rng.randf() * world.y)
+		for i in rng.randi_range(4, 11):
+			var p := c0 + Vector2(rng.randf_range(-56.0, 56.0), rng.randf_range(-22.0, 22.0))
+			var r := rng.randf_range(2.2, 4.8)
+			draw_circle(p + Vector2(0, 1.4), r * 0.92, Color(0.0, 0.0, 0.0, 0.34))
+			draw_circle(p, r, Color(0.93, 0.67, 0.23, 0.92))
+			draw_circle(p + Vector2(-r * 0.30, -r * 0.32), r * 0.40,
+				Color(1.0, 0.93, 0.72, 0.80))
 
 
 # ---------------------------------------------------------------- 碎石簇

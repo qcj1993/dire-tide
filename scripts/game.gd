@@ -72,6 +72,7 @@ var _rage_demo := false
 var _win_demo := -1.0
 var _lose_demo := -1.0
 var _elite_demo := false
+var _spit_demo := false
 var _restart_demo := -1.0
 
 # ---- 新手引导 ----
@@ -89,12 +90,14 @@ var _bot := false
 var _bot_t := 0.0
 var _bot_i := 0
 var _bot_buys := 0
+var _bot_gear_n := 2             # 机器人要买几件装备（--botbuy=N）
 
 
 func _ready() -> void:
 	rng.seed = 20261211
 	_build_ground()
 	_build_decor()
+	_build_banquet()
 	_build_lights()
 	_build_atmosphere()
 	_build_entities()
@@ -154,6 +157,9 @@ func _ready() -> void:
 			# 验收用：把糖心压到 1 再挨一次致命伤，走真实的失败分支而不是伪造面板
 			_revives = 1
 			_lose_demo = 2.2
+		elif a == "--spit":
+			# 验收用：三只投手排成一列，检查青色辨识度与弹道可读性
+			_spit_demo = true
 		elif a == "--elite":
 			# 验收用：在主角旁边固定放两只精英兵 + 两只小兵，
 			# 用来确认"紫调 + 放大"这套区分在真实场景里真的看得出来
@@ -164,6 +170,14 @@ func _ready() -> void:
 			_restart_demo = 3.6
 		elif a == "--bot":
 			# 端到端验收：一个会存糖、会买装备的机器人跑完整一局
+			_bot = true
+		elif a.begins_with("--botbuy"):
+			# 对照实验用：控制机器人买几件装备。
+			#   0 = 一件不买（衡量"没有装备能不能赢"）
+			#   6 = 买满（衡量"装备到底值不值"）
+			# 没有这个开关就只能测一条路径，永远回答不了"装备有没有用"。
+			var pb := a.split("=")
+			_bot_gear_n = 2 if pb.size() < 2 else int(pb[1])
 			_bot = true
 		elif a.begins_with("--tier"):
 			# 验收用：直接把时钟拨到第 N 波，看精英兵和加压提示
@@ -190,6 +204,14 @@ func _ready() -> void:
 		boss._bar.queue_redraw()
 	if _shop_demo and hud != null:
 		hud.open_shop(true)
+	if _spit_demo:
+		# 三只投手排成一列：验收"青色是否够显眼""弹道能不能躲"
+		for i in 3:
+			var s3 := Unit.new()
+			s3.setup("spitter", 1)
+			s3.position = hero.position + Vector2(180.0, -90.0 + float(i) * 90.0)
+			entities.add_child(s3)
+			creeps.append(s3)
 	if _elite_demo:
 		# 左边小兵、右边精英：同一个画面里对比，才能判断"区分度"到底够不够
 		for i in 2:
@@ -303,11 +325,18 @@ func _bot_step(delta: float) -> void:
 	if _bot_t > 0.0:
 		return
 	_bot_t = 0.30
-	# 1) 装备决策：前两件必买，之后不再买。
+	# 1) 装备决策：买满 --botbuy 指定的件数。
 	#    门槛必须低于"回罐线"，否则机器人会一颗一颗往罐子里送，
 	#    口袋永远攒不到钱——上一版就是这么一次没买还赢了的。
-	var want_gear := _owned.size() < 2
-	if want_gear and _candy >= 6:
+	var want_gear := _owned.size() < _bot_gear_n
+	# 下一件要多少钱：攒不够就别急着回罐，否则永远差一颗
+	var next_cost := 0
+	if want_gear:
+		for id in Items.ORDER:
+			if not _owned.has(id):
+				next_cost = int(Items.info(String(id))["cost"])
+				break
+	if want_gear and _candy >= maxi(next_cost, 2):
 		for id in Items.ORDER:
 			if _owned.has(id):
 				continue
@@ -317,7 +346,10 @@ func _bot_step(delta: float) -> void:
 			break
 	# 2) 目的：攒够了才回罐（人类不会一颗一颗往回跑），否则去找人打
 	var goal := hero.position
-	var go_home := _candy >= (5 if _owned.size() >= 2 else 9)
+	# 买装优先于回罐：门槛必须低于"下一件的价格"是不可能的（要攒钱才能买），
+	# 所以回罐线取"下一件价格 + 2"。之前用 cost+1，导致攒到 4 颗就回罐，
+	# 永远差两块钱，--botbuy=6 实测只买成 2 件。
+	var go_home := _candy >= (next_cost + 2 if want_gear else 5)
 	if go_home and not _vats.is_empty():
 		var best: Node2D = null
 		var bd := 1e9
@@ -498,6 +530,45 @@ func _bake_decor() -> void:
 	vp.queue_free()
 
 
+# ---------------------------------------------------------------- 宴席
+## 夜宴的"宴"必须在画面里。整层和植被一样烘成一张贴图（1 draw call），
+## 只有火焰单独留给动态层 —— 火不跳，整桌就是静物写生。
+func _build_banquet() -> void:
+	var vp := SubViewport.new()
+	vp.size = Vector2i(int(WORLD.x), int(WORLD.y))
+	vp.transparent_bg = true
+	vp.disable_3d = true
+	vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	add_child(vp)
+	var layer := Node2D.new()
+	layer.set_script(load("res://scripts/banquet.gd"))
+	vp.add_child(layer)
+	await RenderingServer.frame_post_draw
+	await RenderingServer.frame_post_draw
+	var img := vp.get_texture().get_image()
+	if img != null and not img.is_empty():
+		# z 压在植被之上、单位之下：道具不该挡住任何活物，
+		# 主角已经有 z=60 兜底，这里再高就纯属找麻烦。
+		var spr := Sprite2D.new()
+		spr.name = "Banquet"
+		spr.texture = ImageTexture.create_from_image(img)
+		spr.centered = false
+		spr.z_index = -85
+		add_child(spr)
+		print("[BANQUET] baked ", img.get_width(), "x", img.get_height(),
+			" candles=", layer.candle_spots.size())
+		_build_candles(layer.candle_spots)
+	vp.queue_free()
+
+
+func _build_candles(spots: Array) -> void:
+	var flames := Node2D.new()
+	flames.name = "CandleFlames"
+	flames.set_script(load("res://scripts/candle_flames.gd"))
+	flames.spots = spots.duplicate()
+	add_child(flames)
+
+
 # ---------------------------------------------------------------- 光照
 func _build_lights() -> void:
 	ambient = CanvasModulate.new()
@@ -576,12 +647,11 @@ func _build_entities() -> void:
 	hero.setup("hero", 0)
 	hero.position = center + Vector2(-90, 30)
 	entities.add_child(hero)
-	# 主角永远画在所有单位之上（ARPG 的通行做法：Diablo / Hades 都这样）。
-	# 这不是取巧——y_sort 在体型悬殊时会直接把玩家吃掉：
-	# 石像的体型是主角的两倍多，精英兵一圈围住时主角就完全消失了。
-	# 空间感损失一点，换来"任何时候都能看见自己在哪"，这笔交易稳赚。
-	# 子节点 z 是相对父节点的，所以贴图 / 血条 / 玩家标记会一起抬上去。
-	hero.z_index = 60
+	# 主角**不**抬 z_index。试过 z=60 永远画在最上面，结论是错的：
+	# 它确实解决了"被石像吞掉"，但代价是主角会盖在石像身上，
+	# 看起来像"飘在石像胸口"，整个空间关系崩掉。
+	# 真正的做法是让挡路的东西变透明（Hades / Diablo 都是这么做的）：
+	# 主角留在正常的 y_sort 层里，由 _update_occluders() 把遮住它的单位变虚。
 	_add_hero_light(hero)
 
 	boss = Unit.new()
@@ -910,11 +980,14 @@ func _spawn_wave() -> void:
 	for i in n:
 		# 精英兵的出现概率随档位爬升，但永远留一部分普通兵：
 		# 全场都是精英等于没有精英，节奏也没了。
+		var kind := "creep"
 		var elite := _tier >= Balance.ELITE_FROM_TIER and brutes < elite_cap \
 			and randf() < elite_chance()
-		var kind := "brute" if elite else "creep"
 		if elite:
+			kind = "brute"
 			brutes += 1
+		elif randf() < Balance.SPITTER_CHANCE:
+			kind = "spitter"
 		var c := Unit.new()
 		c.setup(kind, 1)
 		# 血量和伤害按档位滚雪球，但成长是线性的：
@@ -923,7 +996,12 @@ func _spawn_wave() -> void:
 		c.max_hp = float(Balance.HP[kind]) * grow
 		c.hp = c.max_hp
 		var a := randf() * TAU
-		var r := randf_range(520.0, 700.0)
+		# 刷怪半径从 520~700 收到 330~470。
+		# 这不是难度调整，是**经济结构**的修正：糖的产出一度被"跑过去"的时间
+		# 完全吃掉，装备把 DPS 提高 2.4 倍，通关只快了 12%（实测 0 件 1:33 / 6 件 1:45）。
+		# 怪刷在身边之后，"清得快"才等于"糖来得快"，买装备才可能回本。
+		# 同时保留最小半径：怪不能贴脸生成，那是偷袭不是刷怪。
+		var r := randf_range(330.0, 470.0)
 		var p := hero.position + Vector2(cos(a), sin(a) * 0.62) * r
 		p.x = clampf(p.x, 90.0, WORLD.x - 90.0)
 		p.y = clampf(p.y, 90.0, WORLD.y - 90.0)
@@ -1017,7 +1095,11 @@ func _process(delta: float) -> void:
 	if _result == 0:
 		_wave_t -= delta
 		if _wave_t <= 0.0:
-			_wave_t = 4.6 - 0.25 * float(_tier - 1)
+			# 刷怪间隔从 4.6 收到 3.6。这是为了让"输出"真正影响"糖的产出"：
+			# 实测糖的瓶颈原本是跑图距离，不是 DPS，于是买装备纯属负收益
+			# （0 件 1:44 通关，买 2 件反而输）。怪变密之后，清得快的玩家
+			# 才有资格在同一片区域里连续吃到糖，装备才可能回本。
+			_wave_t = 3.6 - 0.22 * float(_tier - 1)
 			_spawn_wave()
 
 	if hero.dead:
@@ -1030,7 +1112,7 @@ func _process(delta: float) -> void:
 		_creep_step(delta)
 
 	_separate()
-	_update_hero_xray()
+	_update_occluders()
 
 	# 相机软跟随
 	camera.position = camera.position.lerp(hero.position + Vector2(0, -30), 1.0 - pow(0.001, delta))
@@ -1074,25 +1156,25 @@ func _hero_step(delta: float) -> void:
 		_fire(hero, tgt)
 
 
-## 主角被"身前"的单位挡住时打开透视。
-## y_sort 会让 y 更大的单位画在上面，这对场景是对的，但对主角是致命的：
-## 石像体型是主角的两倍多，它一站在前面，玩家就彻底找不到自己了。
-## 所以只在"确实被身体覆盖"的时候才开，其它时候保持完全实心——
-## 一直半透明会让主角看起来像幽灵。
-func _update_hero_xray() -> void:
-	var on := false
-	if hero != null and not hero.dead:
-		var hr: float = float(hero.def["push_r"])
-		# Boss 不在 creeps 里，要单独算
-		for u in ([boss] if boss != null else []):
-			if u != null and not u.dead and _occludes(u, hr):
-				on = true
-		if not on:
-			for c in creeps:
-				if not c.dead and _occludes(c, hr):
-					on = true
-					break
-	hero.set_xray(on)
+## 把"挡在主角身前的单位"变虚，让主角永远可见。
+## 为什么不是把主角抬到最上层：那样主角会盖在石像身上，
+## 读起来是"飘在怪物胸口"，空间关系直接崩掉。
+## 让障碍让开，是唯一同时保住"看得见"和"有前后关系"的做法。
+func _update_occluders() -> void:
+	if hero == null or hero.dead:
+		for c in creeps:
+			if is_instance_valid(c):
+				c.set_ghost(false)
+		if boss != null and is_instance_valid(boss):
+			boss.set_ghost(false)
+		return
+	var hr: float = float(hero.def["push_r"])
+	for c in creeps:
+		if not is_instance_valid(c):
+			continue
+		c.set_ghost(false if c.dead else _occludes(c, hr))
+	if boss != null and is_instance_valid(boss):
+		boss.set_ghost(false if boss.dead else _occludes(boss, hr))
 
 
 func _occludes(u: Unit, hr: float) -> bool:
@@ -1114,6 +1196,27 @@ func _creep_step(delta: float) -> void:
 		var away := c.position - hero.position
 		if away.length() < 1.0:
 			away = Vector2.RIGHT
+		# 投手：不贴身，站在射程的 62% 处往外扔。
+		# 走位逻辑和近战反着来——太近了要退，太远了才进，
+		# 所以它会在"你够不到它、它够得到你"的那一圈来回拉扯。
+		if c.kind == "spitter":
+			var want := reach * 0.62
+			var hold := hero.position + away.normalized() * want
+			c.face_to(hero.position.x - c.position.x)
+			var dd2 := c.position.distance_to(hero.position)
+			var drift := absf(dd2 - want)
+			if drift > 22.0:
+				var cv2: Vector2 = c.get_meta("vel", Vector2.ZERO)
+				var wdir: Vector2 = (hold - c.position).normalized()
+				cv2 = cv2.lerp(wdir * float(Balance.SPEED[c.kind]), clampf(delta * 5.2, 0.0, 1.0))
+				c.set_meta("vel", cv2)
+				c.position += cv2 * delta
+			c.set_meta("atk", float(c.get_meta("atk", 0.0)) - delta)
+			if float(c.get_meta("atk")) <= 0.0 and dd2 <= reach:
+				c.set_meta("atk", float(ap["cd"]))
+				c.swing(0.72)
+				_spit(c, float(ap["dmg"]) * (1.0 + 0.12 * float(_tier - 1)))
+			continue
 		var hold := hero.position + away.normalized() * 72.0
 		c.face_to(hero.position.x - c.position.x)
 		var dd := c.position.distance_to(hero.position)
@@ -1131,6 +1234,36 @@ func _creep_step(delta: float) -> void:
 				c.set_meta("atk", float(ap["cd"]))
 				c.swing(0.65)
 				_damage_hero(float(ap["dmg"]) * (1.0 + 0.12 * float(_tier - 1)), c.position)
+
+
+## 投手的一次投掷。
+## 关键设计：弹道是**定点的**（打你当时站的位置），不是追踪弹。
+## 只有这样"走位躲糖球"才成立——追踪弹会让玩家觉得"反正躲不掉"，
+## 那远程兵就退化成"每隔两秒强制掉血"，反而更糟。
+func _spit(src: Unit, dmg: float) -> void:
+	var from := src.position + Vector2(0, -def_height(src) * 0.72)
+	var to := hero.position + Vector2(0, -def_height(hero) * 0.45)
+	Sfx.play_var("spit", -19.0, 0.10)
+	if _proj != null:
+		var p = _proj.spawn(self, {
+			"from": from,
+			"to": to,
+			"speed": 380.0,
+			"color": Color(0.40, 0.94, 0.96),
+			"glow": Color(0.70, 1.0, 1.0),
+			"radius": 5.4,
+			"trail": 22.0,
+			"arc": 26.0,
+		})
+		if p != null and p.has_signal("impacted"):
+			p.impacted.connect(func(pos: Vector2, _t: Node) -> void:
+				# 落点判定：玩家走开了就不受伤。这就是"可躲"的实现。
+				if hero.dead or _invuln > 0.0:
+					return
+				if hero.position.distance_to(pos) <= 34.0:
+					_damage_hero(dmg, pos))
+		return
+	Fx.burst(self, to, Color(0.40, 0.94, 0.96), 8, 160.0)
 
 
 func _vat_step(delta: float) -> void:

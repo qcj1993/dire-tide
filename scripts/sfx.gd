@@ -69,6 +69,14 @@ func _build_bank() -> void:
 	_bank["fire"] = _synth(0.075, func(t: float, _d: float) -> float:
 		return sin(_ph_lin(t, 640.0, 1020.0, 0.075)) * exp(-t * 26.0) * 0.34)
 
+	# 投手吐糖球：湿、短、带一点气流噪声。
+	# 和玩家的 "fire" 必须在音色上完全分开 —— 玩家靠声音判断"有东西飞过来"，
+	# 两个音如果都是清脆的高频，就分不清是自己在打还是被打。
+	_bank["spit"] = _synth(0.16, func(t: float, _d: float) -> float:
+		var body := sin(_ph_lin(t, 420.0, 190.0, 0.16)) * exp(-t * 22.0) * 0.40
+		var wet := _noise() * exp(-t * 34.0) * 0.30
+		return body + wet)
+
 	_bank["kill"] = _synth(0.24, func(t: float, _d: float) -> float:
 		var a := sin(TAU * 659.25 * t) * exp(-t * 13.0) * 0.48
 		var b := 0.0

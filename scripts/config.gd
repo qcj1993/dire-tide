@@ -41,6 +41,20 @@ const UNITS := {
 		"bar": 0.72,
 		"bob": 1.2,
 	},
+	# 远程兵：同一个贴图压小一号 + 冷青色调。
+	# 加它的理由不是"多一种怪"，是**走位**：只有近战的时候，玩家站在原地
+	# 把刀砍出去就够了，移动键只剩"追杀"一个用途；
+	# 有了能隔着 200px 扔东西的兵，站着不动就一定会掉血，走位才有价值。
+	"spitter": {
+		"tex": "res://assets/units/creep_melee.png",
+		"height": 54.0,
+		"hurt_r": 14.0,
+		"push_r": 23.0,
+		"shadow": 1.30,
+		"ring": false,
+		"bar": 0.48,
+		"bob": 1.35,
+	},
 	"boss": {
 		"tex": "res://assets/units/boss.png",
 		"height": 250.0,
@@ -57,6 +71,7 @@ const UNITS := {
 const HP := {
 	"hero": 620.0,
 	"creep": 90.0,
+	"spitter": 62.0,
 	"brute": 240.0,
 	"boss": 4200.0,
 }
@@ -65,6 +80,7 @@ const HP := {
 const SPEED := {
 	"hero": 210.0,
 	"creep": 96.0,
+	"spitter": 84.0,
 	"brute": 79.0,
 	"boss": 74.0,
 }
@@ -82,6 +98,8 @@ const CREEP_ATK_DMG := 11.0
 # 但出手更慢——玩家有 1.45 秒可以撤，而不是被连续贴脸按死。
 const ENEMY_ATK := {
 	"creep": {"range": 64.0, "cd": 1.15, "dmg": 11.0},
+	# 投手：射程 210、出手慢、单发不疼，但"站着不动就会一直挨打"
+	"spitter": {"range": 210.0, "cd": 2.35, "dmg": 9.0},
 	"brute": {"range": 74.0, "cd": 1.45, "dmg": 22.0},
 }
 
@@ -134,10 +152,15 @@ const CANDY_DROP := 0.0
 # 不设曲线的话，"罐子还差 10 颗"和"罐子还差 2 颗"打起来一模一样，
 # 后半局就变成了无风险重复劳动。这里用纯时间驱动（不看玩家表现），
 # 因为时间压力才是"要不要先买装备"这个决策的真正代价。
-const TIER_EVERY := 28.0        # 每隔多少秒涨一档
+# 28 秒一档时，一局 1:40 只爬到第 4 档，最后两档永远见不到——
+# 难度曲线比一局还长，等于白写。收到 20 秒，正好在终局前吃满 6 档。
+const TIER_EVERY := 20.0        # 每隔多少秒涨一档
 const TIER_MAX := 6
 const TIER_HP_STEP := 0.20      # 每档小兵血量 +20%
 const TIER_CAP_STEP := 2        # 每档同屏上限 +2
+# 投手的出现概率：约每 4 只小兵里有 1 只。再高的话近战压力会被远程完全盖住，
+# 玩家只需要一直跑，反而没有"贴脸换血"的紧张感。
+const SPITTER_CHANCE := 0.26
 const ALIVE_CAP_BASE := 8
 const ALIVE_CAP_MAX := 14
 const ELITE_FROM_TIER := 2      # 第二档开始出精英兵
