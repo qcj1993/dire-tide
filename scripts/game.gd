@@ -74,6 +74,11 @@ var _lose_demo := -1.0
 var _elite_demo := false
 var _restart_demo := -1.0
 
+# ---- 新手引导 ----
+# 0=还没开始 1=已提示移动 2=已提示击杀 3=已提示存糖 4=已提示商店 5=结束
+var _hint_stage := 0
+var _arrow: Node2D
+
 
 func _ready() -> void:
 	rng.seed = 20261211
@@ -157,6 +162,8 @@ func _ready() -> void:
 		print("[VATDEMO] fill=", _vat_fill, " at ", v0.global_position)
 	_bind_gear()
 	_recalc_stats()
+	_build_arrow()
+	Sfx.start_bgm()
 	if _rage_demo and boss != null:
 		boss.hp = boss.max_hp * 0.30
 		boss._bar.queue_redraw()
@@ -180,6 +187,91 @@ func _ready() -> void:
 			creeps.append(c2)
 	print("[WORLD] v0.2 units=", 1 + creeps.size() + 1, " proj=", _proj != null,
 		" gear=", _owned)
+
+
+# ---------------------------------------------------------------- 存糖指向
+## 拿到糖之后最大的问题不是"怎么打"，而是"罐子在哪"——罐子只有几个、还分散在场地上，
+## 屏幕外的罐子玩家根本没概念。所以在主角脚下挂一个指向最近糖罐的箭头，
+## 只在"袋里有糖且还没进存糖范围"时出现。
+func _build_arrow() -> void:
+	_arrow = Node2D.new()
+	_arrow.z_index = 38
+	_arrow.visible = false
+	_arrow.draw.connect(_draw_arrow)
+	add_child(_arrow)
+
+
+func _draw_arrow() -> void:
+	# 箭头朝 +X，朝向由节点的 rotation 负责。
+	# 距离给到 56：主角脚下那个选中环半径 34，44 的时候箭头会压在环上，
+	# 环一动箭头就像在"抖"，读不出方向。
+	var bob := sin(Time.get_ticks_msec() * 0.0045) * 3.2
+	var d := 56.0 + bob
+	for k in 2:
+		var off := d + float(k) * 15.0
+		var a := 0.92 if k == 0 else 0.42
+		_arrow.draw_colored_polygon(PackedVector2Array([
+			Vector2(off + 13.0, 0.0), Vector2(off - 8.0, -11.0),
+			Vector2(off - 2.5, 0.0), Vector2(off - 8.0, 11.0),
+		]), Color(1.0, 0.80, 0.36, a))
+		# 一枚暗底描边，压在浅色地砖上也看得清
+		_arrow.draw_polyline(PackedVector2Array([
+			Vector2(off + 13.0, 0.0), Vector2(off - 8.0, -11.0),
+			Vector2(off - 2.5, 0.0), Vector2(off - 8.0, 11.0),
+			Vector2(off + 13.0, 0.0),
+		]), Color(0.12, 0.09, 0.05, 0.62), 1.3, true)
+
+
+func _update_arrow() -> void:
+	if _arrow == null:
+		return
+	if _candy <= 0 or hero == null or hero.dead or _result != 0 or _vats.is_empty():
+		_arrow.visible = false
+		return
+	var best: Node2D = null
+	var bd := 1e9
+	for v in _vats:
+		if not is_instance_valid(v):
+			continue
+		var dd := hero.position.distance_to(v.global_position)
+		if dd < bd:
+			bd = dd
+			best = v
+	if best == null or bd <= VAT_RANGE * 1.05:
+		_arrow.visible = false
+		return
+	var to := best.global_position - hero.position
+	_arrow.visible = true
+	_arrow.position = hero.position + Vector2(0, -14)
+	_arrow.rotation = to.angle()
+	_arrow.queue_redraw()
+
+
+# ---------------------------------------------------------------- 新手引导
+func _update_hints() -> void:
+	if hud == null or _result != 0:
+		return
+	if _hint_stage == 0:
+		if _elapsed > 0.8:
+			hud.show_hint("拖动左半屏移动", 3.2)
+			_hint_stage = 1
+	elif _hint_stage == 1:
+		# 玩家一动就推进；一直不动也在 7 秒后放行，别把提示卡成门槛
+		if _joy.length() > 0.25 or _elapsed > 7.0:
+			hud.show_hint("击杀小兵，糖果会自动进袋", 3.0)
+			_hint_stage = 2
+	elif _hint_stage == 2:
+		if _candy >= 1:
+			hud.show_hint("走到糖罐边，糖会自动存进夜宴", 3.6)
+			_hint_stage = 3
+	elif _hint_stage == 3:
+		if _vat_fill > 0.0:
+			hud.show_hint("右上角糖罐：花糖买装备", 3.2)
+			_hint_stage = 4
+	elif _hint_stage == 4:
+		if _owned.size() > 0:
+			hud.show_hint("存满 %d 颗，夜宴就开席" % Balance.VAT_CAP, 3.4)
+			_hint_stage = 5
 
 
 # ---------------------------------------------------------------- 装备
@@ -418,6 +510,7 @@ func _attach_boss_ai() -> void:
 	boss_ai.telegraph.connect(_on_boss_telegraph)
 	boss_ai.strike.connect(_on_boss_strike)
 	boss_ai.enraged.connect(_on_boss_enraged)
+	boss_ai.phase2.connect(_on_boss_phase2)
 
 
 func _on_boss_telegraph(kind: String, pos: Vector2, radius: float, dur: float,
@@ -442,6 +535,17 @@ func _on_boss_strike(kind: String, pos: Vector2, radius: float, dmg: float) -> v
 		_damage_hero(dmg, pos)
 
 
+func _on_boss_phase2() -> void:
+	# 二阶段只是"冲锋变成两段"这种读不出来的变化，必须靠声画点明
+	Fx.ring(self, boss.position, Color(1.0, 0.62, 0.24), 260.0, 0.62)
+	Fx.burst(self, boss.position + Vector2(0, -70), Color(1.0, 0.70, 0.30), 22, 300.0)
+	_shake = maxf(_shake, 0.85)
+	Sfx.play("stone", -6.0, 0.85)
+	Sfx.vibrate(130)
+	if hud != null:
+		hud.show_banner("石像 · 第二形态")
+
+
 func _on_boss_enraged() -> void:
 	Fx.ring(self, boss.position, Color(1.0, 0.24, 0.16), 220.0, 0.7)
 	Fx.burst(self, boss.position + Vector2(0, -80), Color(1.0, 0.32, 0.18), 30, 380.0)
@@ -451,6 +555,7 @@ func _on_boss_enraged() -> void:
 		hud.set_boss_enraged()
 		hud.show_banner("石像狂暴了")
 	Sfx.play("roar", -2.0)
+	Sfx.vibrate(220)
 
 
 func _add_hero_light(u: Unit) -> void:
@@ -650,6 +755,7 @@ func _damage_hero(amount: float, from: Vector2) -> void:
 		_joy = Vector2.ZERO
 		_hero_vel = Vector2.ZERO
 		_revives = maxi(0, _revives - 1)
+		Sfx.vibrate(90)
 		if _revives > 0:
 			_dead_t = Balance.RESPAWN
 		else:
@@ -768,6 +874,15 @@ func _process(delta: float) -> void:
 		if _walk:
 			_auto_clock += delta
 			_joy = Vector2(cos(_auto_clock * 0.7), sin(_auto_clock * 0.7)) * 0.9
+		else:
+			# 其余演示模式喂"朝最近敌人"的摇杆，而不是直接改坐标：
+			# 走的是玩家真正会走的那条代码路径，截出来的画面才有代表性。
+			var chase := _nearest_enemy(hero.position, 900.0)
+			_joy = Vector2.ZERO
+			if chase != null:
+				var dv := chase.position - hero.position
+				if dv.length() > atk_range() * 0.8:
+					_joy = dv.normalized()
 
 	_vat_step(delta)
 
@@ -797,6 +912,8 @@ func _process(delta: float) -> void:
 		var s := _shake * _shake
 		camera.position += Vector2(randf_range(-1.0, 1.0), randf_range(-1.0, 1.0)) * s * 16.0
 	_sync_hud()
+	_update_arrow()
+	_update_hints()
 
 
 func _hero_step(delta: float) -> void:
@@ -816,15 +933,15 @@ func _hero_step(delta: float) -> void:
 		hero.position.y = clampf(hero.position.y, 40.0, WORLD.y - 40.0)
 		return
 
-	# 没推杆：自动靠近最近的敌人并平A（单机兜底，让画面一直有内容）
-	var tgt := _nearest_enemy(hero.position, 520.0)
+	# 没推杆：只负责"够得着就打"，不再自己走过去。
+	# 之前会自动贴脸，实测副作用很严重——主角会自己飘到糖罐旁边，
+	# 在玩家完全没有决策的情况下把糖存满，一局 40 秒就自动赢了。
+	# 走位是玩家唯一的主动权，不能替ta做决定。
+	var tgt := _nearest_enemy(hero.position, atk_range())
 	if tgt == null:
 		return
-	var d := hero.position.distance_to(tgt.position)
 	hero.face_to(tgt.position.x - hero.position.x)
-	if d > atk_range() * 0.82:
-		hero.position = hero.position.move_toward(tgt.position, hero_speed() * delta)
-	if _atk_cd <= 0.0 and d <= atk_range():
+	if _atk_cd <= 0.0:
 		_atk_cd = atk_cd()
 		_fire(hero, tgt)
 
@@ -902,6 +1019,7 @@ func _finish(win: bool) -> void:
 	if _result != 0:
 		return
 	_result = 1 if win else 2
+	Sfx.stop_bgm(1.2)
 	Sfx.play("win" if win else "lose", -3.0)
 	# 慢动作收尾：胜负那一下必须"停住"，否则旗子刚立起来小兵就糊脸上了。
 	# create_timer 这里必须 ignore_time_scale，不然放慢之后计时器自己也被拖慢，

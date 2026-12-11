@@ -54,6 +54,9 @@ var _banner_txt := ""
 var _shop_open := false
 var _shop_btn_c := Vector2.ZERO
 var _shop_btn_r := 26.0
+var _mute_btn_c := Vector2.ZERO
+var _mute_btn_r := 20.0
+var _muted := false
 var _shop_panel := Rect2()
 var _shop_cards: Array[Rect2] = []
 var _slot_rects: Array[Rect2] = []
@@ -61,6 +64,7 @@ var _shop_title_y := 0.0
 var _gear: Array = []
 var _gear_stats := {}
 var _boss_rage := false
+var _rage_t := 0.0
 
 # ---- 局内进度 / 结算 ----
 var _tier := 1
@@ -78,7 +82,13 @@ var _hp_layer: Control
 var _boss_layer: Control
 var _shop_layer: Control
 var _result_layer: Control
+var _hint_layer: Control
 var _flash_rect: TextureRect
+
+# ---- 新手提示 ----
+var _hint_txt := ""
+var _hint_age := 0.0
+var _hint_dur := 0.0
 
 const C_PANEL := Color(0.075, 0.065, 0.052, 0.74)
 const C_EDGE := Color(0.85, 0.68, 0.36, 0.92)
@@ -115,6 +125,10 @@ func _ready() -> void:
 	# 糖铺画在最上层：它盖住技能键时必须能接到点击，否则点卡片会顺手放技能
 	_shop_layer = _add_layer()
 	_shop_layer.draw.connect(_draw_shop)
+	# 提示条夹在技能层之上、结算层之下：它不该被手指挡住，也不该盖住结算卡。
+	# 注意 add_child 顺序就是绘制顺序，所以它必须先于 result_layer 建。
+	_hint_layer = _add_layer()
+	_hint_layer.draw.connect(_draw_hint)
 	# 结算卡必须压在所有层之上（含商店），否则赢了还能看见技能键在闪
 	_result_layer = _add_layer()
 	_result_layer.draw.connect(_draw_result)
@@ -201,6 +215,9 @@ func _layout_shop() -> void:
 	_shop_btn_r = maxf(m * 0.037, 21.0)
 	# 右上角，Boss 血条下方。Boss 条只占顶部中间 520px，和它不打架。
 	_shop_btn_c = Vector2(_w - _pad_r - _shop_btn_r - 16.0, _pad_t + _shop_btn_r + 44.0)
+	# 静音键挂在糖罐左边，比它小一圈：它是"设置"，不该和主操作抢同等视觉重量
+	_mute_btn_r = _shop_btn_r * 0.76
+	_mute_btn_c = Vector2(_shop_btn_c.x - _shop_btn_r - _mute_btn_r - 9.0, _shop_btn_c.y)
 
 	# 面板必须止步于技能键上方：右下三个技能键是常驻操作区，
 	# 商店把它们盖住的话，玩家每次买东西都得先关面板才能打，手感直接断掉。
@@ -259,6 +276,13 @@ func _press(idx: int, pos: Vector2) -> void:
 	if _result != 0:
 		if _res_t > 0.99 and _result_btn_rect().has_point(pos):
 			_restart()
+		return
+	# 静音键永远最优先：它在最右上角，和任何操作区都不重叠，
+	# 必须保证"任何时候一按就能静音"——包括商店开着的时候。
+	if pos.distance_to(_mute_btn_c) <= _mute_btn_r * 1.35:
+		_muted = not _muted
+		Sfx.set_muted(_muted)
+		_shop_layer.queue_redraw()
 		return
 	# 糖铺按钮永远优先：它在右上角，和摇杆、技能键都不重叠
 	if pos.distance_to(_shop_btn_c) <= _shop_btn_r * 1.30:
@@ -336,6 +360,7 @@ func set_boss_hp(cur: float, max_hp: float) -> void:
 
 func set_boss_enraged() -> void:
 	_boss_rage = true
+	_rage_t = 0.0
 	_boss_layer.queue_redraw()
 
 
@@ -433,6 +458,54 @@ func _restart() -> void:
 	get_tree().reload_current_scene()
 
 
+# ---------------------------------------------------------------- 新手提示
+## 第一次进场的玩家没有第二条命可以拿来熟悉规则：
+## 罐子在哪、糖要往哪送、右上角那个罐子图标是商店——这些不说明白，
+## 前 30 秒就变成了瞎跑。所以用一条会自己淡出的底部提示，一步一步喂。
+func show_hint(text: String, dur := 3.0) -> void:
+	_hint_txt = text
+	_hint_dur = maxf(dur, 0.5)
+	_hint_age = 0.0
+	_hint_layer.queue_redraw()
+
+
+func hide_hint() -> void:
+	_hint_txt = ""
+	_hint_dur = 0.0
+	_hint_layer.queue_redraw()
+
+
+func _draw_hint() -> void:
+	if _hint_txt.is_empty() or _hint_dur <= 0.0:
+		return
+	# 进场 0.18s 淡入、退场 0.45s 淡出；卡在 alpha=1 时不做无谓重绘
+	var a := minf(_hint_age / 0.18, 1.0)
+	a = minf(a, clampf((_hint_dur - _hint_age) / 0.45, 0.0, 1.0))
+	if a <= 0.01:
+		return
+	var f := ThemeDB.fallback_font
+	var fs := 15
+	var tw := f.get_string_size(_hint_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+	var pad := 17.0
+	var bh := 34.0
+	# 贴着屏幕底部中间：这里既不压摇杆（左下）也不压技能键（右下）
+	var y := _h - 96.0 - _pad_b
+	var box := Rect2(_w * 0.5 - tw * 0.5 - pad, y - bh * 0.5, tw + pad * 2.0, bh)
+	_hint_layer.draw_rect(box, Color(C_PANEL.r, C_PANEL.g, C_PANEL.b, 0.82 * a))
+	_hint_layer.draw_rect(box, Color(C_EDGE_DIM.r, C_EDGE_DIM.g, C_EDGE_DIM.b, 0.75 * a),
+		false, 1.2)
+	# 左侧一颗小糖滴，让提示条不至于像一句系统弹窗
+	var dx := box.position.x + 11.0
+	var dy := y + 1.0
+	_hint_layer.draw_circle(Vector2(dx, dy), 4.4, Color(1.0, 0.70, 0.26, 0.92 * a))
+	_hint_layer.draw_colored_polygon(PackedVector2Array([
+		Vector2(dx - 3.2, dy - 2.8), Vector2(dx + 3.2, dy - 2.8), Vector2(dx, dy - 8.2),
+	]), Color(1.0, 0.78, 0.38, 0.92 * a))
+	_hint_layer.draw_string(f, Vector2(box.position.x + pad + 6.0, y + fs * 0.36),
+		_hint_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs,
+		Color(C_TEXT.r, C_TEXT.g, C_TEXT.b, 0.96 * a))
+
+
 func _process(delta: float) -> void:
 	# 冷却走完要把按钮还原（外部只在变化时调用不够，扇形要连续缩）
 	var dirty := false
@@ -441,9 +514,21 @@ func _process(delta: float) -> void:
 			dirty = true
 	if dirty:
 		_btn_layer.queue_redraw()
+	# 狂暴边框在呼吸：之前这段 sin() 写在绘制里，但狂暴之后没有任何东西触发重绘，
+	# 于是"跳动"其实一次都没跳 —— 只有掉血那一帧碰巧是亮的。
+	if _boss_rage:
+		_rage_t += delta
+		_boss_layer.queue_redraw()
 	# 结算卡上的按钮有呼吸描边，必须逐帧重画
 	if _result != 0:
 		_result_layer.queue_redraw()
+	# 提示条：只在这一条还没退场时逐帧推进，退场后自动停下
+	if _hint_dur > 0.0 and not _hint_txt.is_empty():
+		_hint_age += delta
+		if _hint_age >= _hint_dur:
+			hide_hint()
+		else:
+			_hint_layer.queue_redraw()
 
 
 # ---------------------------------------------------------------- 绘制：摇杆
@@ -710,10 +795,15 @@ func _draw_boss() -> void:
 		var tx := x + bar_w * th
 		_boss_layer.draw_line(Vector2(tx, y - 4.0), Vector2(tx, y + bar_h + 4.0),
 			Color(0.96, 0.74, 0.38, 0.80), 1.8, true)
-	# 狂暴后边框改成跳动的高饱和红：玩家不用看血量也知道"他变了"
+	# 狂暴后边框改成跳动的高饱和红：玩家不用看血量也知道"他变了"。
+	# 但只跳头 2.6 秒 —— 之后收成一次轻微呼吸。
+	# 一直大幅闪会让左上角永远在抢注意力，玩到后期反而看不见血量。
 	var edge_col := Color(0.78, 0.44, 0.22, 0.92)
 	if _boss_rage:
-		edge_col = Color(1.0, 0.28, 0.20, 0.72 + 0.26 * sin(Time.get_ticks_msec() * 0.009))
+		var burst := clampf(1.0 - _rage_t / 2.6, 0.0, 1.0)
+		var amp := 0.10 + 0.30 * burst
+		var a := 0.80 + amp * sin(Time.get_ticks_msec() * (0.009 + 0.008 * burst))
+		edge_col = Color(1.0, 0.28, 0.20, clampf(a, 0.0, 1.0))
 	_boss_layer.draw_rect(Rect2(x, y, bar_w, bar_h), edge_col, false, 1.8)
 
 	var f := ThemeDB.fallback_font
@@ -765,6 +855,28 @@ func _draw_shop() -> void:
 	_shop_layer.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 	_shop_layer.draw_circle(c + Vector2(-u * 0.28, -u * 0.46), u * 0.17, Color(0.66, 0.32, 0.14, 0.98))
 	_shop_layer.draw_circle(c + Vector2(-u * 0.33, -u * 0.51), u * 0.05, Color(1, 0.96, 0.86, 0.85))
+
+	# ---- 静音键 ----
+	var mr := _mute_btn_r
+	var mc := _mute_btn_c
+	_shop_layer.draw_circle(mc, mr, Color(0.10, 0.085, 0.065, 0.74))
+	_shop_layer.draw_arc(mc, mr, 0.0, TAU, 32,
+		Color(C_EDGE_DIM.r, C_EDGE_DIM.g, C_EDGE_DIM.b, 0.85 if _muted else 1.0), 1.6, true)
+	# 喇叭：一个朝右的梯形 + 右侧两道弧。静音时弧变斜杠、整体压暗
+	var uu := mr * 0.42
+	var col_ic := Color(0.94, 0.86, 0.68, 0.42 if _muted else 0.92)
+	_shop_layer.draw_colored_polygon(PackedVector2Array([
+		mc + Vector2(-uu * 1.05, -uu * 0.42), mc + Vector2(-uu * 0.42, -uu * 0.42),
+		mc + Vector2(uu * 0.30, -uu * 1.00), mc + Vector2(uu * 0.30, uu * 1.00),
+		mc + Vector2(-uu * 0.42, uu * 0.42), mc + Vector2(-uu * 1.05, uu * 0.42),
+	]), col_ic)
+	if _muted:
+		_shop_layer.draw_line(mc + Vector2(uu * 0.62, -uu * 0.62),
+			mc + Vector2(uu * 1.62, uu * 0.62), Color(1.0, 0.42, 0.32, 0.92), 2.0, true)
+	else:
+		for k in 2:
+			_shop_layer.draw_arc(mc + Vector2(uu * 0.34, 0.0),
+				uu * (0.72 + 0.46 * float(k)), -0.72, 0.72, 14, col_ic, 1.7, true)
 
 	if not _shop_open:
 		return

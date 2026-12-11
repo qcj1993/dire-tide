@@ -16,10 +16,12 @@ const VOICES := 14
 const MIN_GAP := 0.040
 
 var enabled := true
+var muted := false
 var _bank: Dictionary = {}                      # id -> AudioStreamWAV
 var _players: Array[AudioStreamPlayer] = []
 var _next := 0
 var _last: Dictionary = {}                      # id -> 上次播放的引擎时间
+var _mus: AudioStreamPlayer                     # 环境底噪：单声道、常驻
 
 var _seed := 1
 
@@ -32,6 +34,10 @@ func _ready() -> void:
 		p.bus = "Master"
 		add_child(p)
 		_players.append(p)
+	_mus = AudioStreamPlayer.new()
+	_mus.bus = "Master"
+	_mus.volume_db = -26.0
+	add_child(_mus)
 	_build_bank()
 	# 验收用：--sfx 打印每个音的字节数与峰值。
 	# 合成最容易犯的错不是报错，而是"成了但全是静音"——波形画错一个符号
@@ -150,7 +156,7 @@ func _build_bank() -> void:
 
 # ---------------------------------------------------------------- 对外接口
 func play(id: String, vol_db := 0.0, pitch := 1.0) -> void:
-	if not enabled:
+	if not enabled or muted:
 		return
 	if not _bank.has(id):
 		return
@@ -170,6 +176,101 @@ func play(id: String, vol_db := 0.0, pitch := 1.0) -> void:
 ## 否则同样的波形叠起来会听出"电子味"的机械重复。
 func play_var(id: String, vol_db := 0.0, spread := 0.06) -> void:
 	play(id, vol_db, 1.0 + randf_range(-spread, spread))
+
+
+# ---------------------------------------------------------------- 环境底噪
+## 一段 12 秒的暗色长音，循环播放。
+##
+## 三个决定：
+##   ① 只放 55/82.5/110 Hz 三个低频分音。这局的画面是暗调糖沼，
+##      高频铺底会立刻变成"网页背景音乐"，低频才像场地在呼吸。
+##   ② 所有频率都是 0.5 Hz 的整数倍 —— 12 秒里正好走完整数个周期，
+##      循环点零跳变，不需要淡入淡出就不会"咔"一声。
+##   ③ 生成放到首帧之后（call_deferred + 一帧等待）：40 万采样写进
+##      AudioStreamWAV 要 100ms 级的时间，塞在 _ready 里会让开场白屏一下。
+func start_bgm() -> void:
+	if _mus == null or _mus.playing:
+		return
+	if _mus.stream == null or _mus.stream.data.is_empty():
+		_build_music_deferred()
+		return
+	# 重开一局：底噪已经生成过，直接淡回来就行
+	_mus.volume_db = -46.0
+	_mus.play()
+	var t := create_tween()
+	t.tween_property(_mus, "volume_db", -26.0, 1.5)
+
+
+func stop_bgm(fade := 0.8) -> void:
+	if _mus == null or not _mus.playing:
+		return
+	var t := create_tween()
+	t.tween_property(_mus, "volume_db", -60.0, fade)
+	t.tween_callback(_mus.stop)
+
+
+func _build_music_deferred() -> void:
+	if _mus.stream != null:
+		return
+	# 先占位，避免同一帧里被重复调用两次生成
+	_mus.stream = AudioStreamWAV.new()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var w := _synth_music(12.0)
+	_mus.stream = w
+	_mus.play()
+	print("[BGM] ready %.2fs loop=%d loop_end=%d" % [w.get_length(), w.loop_mode, w.loop_end])
+	var t := create_tween()
+	_mus.volume_db = -46.0
+	t.tween_property(_mus, "volume_db", -26.0, 3.0)
+
+
+func _synth_music(dur: float) -> AudioStreamWAV:
+	var n := int(RATE * dur)
+	var data := PackedByteArray()
+	data.resize(n * 2)
+	# 三个分音各自的缓慢起伏（周期 12s / 6s / 4s），让长音"活"着但不抢拍
+	for i in n:
+		var t := float(i) / float(RATE)
+		var v := 0.0
+		v += sin(TAU * 55.0 * t) * (0.46 + 0.16 * sin(TAU * t / dur))
+		v += sin(TAU * 82.5 * t) * (0.28 + 0.12 * sin(TAU * (t / dur * 2.0) + 1.7))
+		v += sin(TAU * 110.0 * t + 0.8) * (0.18 + 0.10 * sin(TAU * (t / dur * 3.0) + 3.1))
+		# 整体呼吸：这一层决定它像"场地"还是像"警报"
+		v *= 0.62 + 0.38 * sin(TAU * (t / dur * 2.0) - 1.2) * 0.5 + 0.19
+		data.encode_s16(i * 2, int(clampf(v * 0.5, -1.0, 1.0) * 30000.0))
+	var w := AudioStreamWAV.new()
+	w.format = AudioStreamWAV.FORMAT_16_BITS
+	w.mix_rate = RATE
+	w.stereo = false
+	w.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	w.loop_begin = 0
+	w.loop_end = n
+	w.data = data
+	return w
+
+
+# ---------------------------------------------------------------- 全局开关
+## 静音走 stream_paused 而不是把音量拧到 -80dB：
+## 暂停后不再解码，地铁上戴耳机玩也能真的省电；恢复时也不需要重新起播。
+func set_muted(v: bool) -> void:
+	muted = v
+	for p in _players:
+		if v:
+			p.stop()          # 已经在响的那几个音立刻掐掉，否则要等它们自然结束
+		p.stream_paused = v
+	if _mus != null:
+		_mus.stream_paused = v
+
+
+## 触感：只在"这一下值得提醒"的时刻调，别拿它当命中的常驻反馈。
+## 手机上每一下攻击都震，一分钟就让人想把手机扔了。
+func vibrate(ms: int) -> void:
+	if muted:
+		return
+	if OS.get_name() != "iOS" and OS.get_name() != "Android":
+		return
+	Input.vibrate_handheld(clampi(ms, 10, 800))
 
 
 # ---------------------------------------------------------------- 合成内核

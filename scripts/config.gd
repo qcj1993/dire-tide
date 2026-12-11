@@ -73,16 +73,16 @@ const SPEED := {
 const HERO_ATK_RANGE := 260.0
 const HERO_ATK_CD := 0.42
 const HERO_ATK_DMG := 26.0
-const HERO_REGEN := 10.0
+const HERO_REGEN := 8.0
 const CREEP_ATK_RANGE := 64.0
 const CREEP_ATK_CD := 1.15
-const CREEP_ATK_DMG := 8.0
+const CREEP_ATK_DMG := 11.0
 
 # 敌人攻击参数按兵种分开。精英兵慢、够不到这么远没意义，所以射程给大一点，
 # 但出手更慢——玩家有 1.45 秒可以撤，而不是被连续贴脸按死。
 const ENEMY_ATK := {
-	"creep": {"range": 64.0, "cd": 1.15, "dmg": 9.0},
-	"brute": {"range": 74.0, "cd": 1.45, "dmg": 19.0},
+	"creep": {"range": 64.0, "cd": 1.15, "dmg": 11.0},
+	"brute": {"range": 74.0, "cd": 1.45, "dmg": 22.0},
 }
 
 # ---------------------------------------------------------------- 技能
@@ -115,10 +115,13 @@ const RESPAWN := 3.0
 #   存进罐子 = 离胜利更近，但身上什么都没有；
 #   买装备   = 打得更快、杀得更多，但罐子涨得慢。
 # 所以罐子不能设得太小，否则买装备等于自杀；也不能太大，否则一局拖太久。
-const VAT_CAP := 18
+# 18 → 30 的实测理由：18 颗时一局不到 40 秒就结束了，
+# 而"先买装还是先存糖"这个决策需要至少两三分钟才站得住。
+# 造价保持在 3~5：第一件装备三颗糖就能买，开局手感不能等。
+const VAT_CAP := 30
 const CANDY_CREEP := 1
 const CANDY_BRUTE := 2
-const CANDY_BOSS := 8
+const CANDY_BOSS := 12
 # 击杀后糖在地上停留多久再被"自动捡起"（0 = 立刻到手，不做掉落物）
 const CANDY_DROP := 0.0
 

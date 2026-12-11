@@ -17,6 +17,7 @@ extends Node
 signal telegraph(kind: String, pos: Vector2, radius: float, dur: float, dir: Vector2)
 signal strike(kind: String, pos: Vector2, radius: float, dmg: float)
 signal enraged()
+signal phase2()
 
 enum State { IDLE, CHASE, WINDUP, CHARGE, SLAM, RECOVER, ROAR }
 
@@ -86,6 +87,9 @@ func _process(delta: float) -> void:
 	if not _phase2 and boss.hp_ratio() <= PHASE2_AT:
 		_phase2 = true
 		boss.pulse(1.8)
+		# 血条上那两道金色刻线是"预告"，不是"装饰"：
+		# 过了线如果什么都不发生，刻线就成了骗人的 UI。所以这里必须给反馈。
+		phase2.emit()
 
 	match _state:
 		State.CHASE:
