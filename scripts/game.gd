@@ -576,6 +576,12 @@ func _build_entities() -> void:
 	hero.setup("hero", 0)
 	hero.position = center + Vector2(-90, 30)
 	entities.add_child(hero)
+	# 主角永远画在所有单位之上（ARPG 的通行做法：Diablo / Hades 都这样）。
+	# 这不是取巧——y_sort 在体型悬殊时会直接把玩家吃掉：
+	# 石像的体型是主角的两倍多，精英兵一圈围住时主角就完全消失了。
+	# 空间感损失一点，换来"任何时候都能看见自己在哪"，这笔交易稳赚。
+	# 子节点 z 是相对父节点的，所以贴图 / 血条 / 玩家标记会一起抬上去。
+	hero.z_index = 60
 	_add_hero_light(hero)
 
 	boss = Unit.new()
@@ -887,18 +893,28 @@ func _spawn_wave() -> void:
 	var cap := mini(Balance.ALIVE_CAP_BASE + Balance.TIER_CAP_STEP * (_tier - 1),
 		Balance.ALIVE_CAP_MAX)
 	var alive := 0
+	var brutes := 0
 	for c in creeps:
 		if not c.dead:
 			alive += 1
+			if c.kind == "brute":
+				brutes += 1
 	if alive >= cap:
 		return
+	# 精英兵同时最多 3 只。不限的话到第 5 波会围出一整圈紫色，
+	# 画面糊成一坨，玩家既看不见自己也看不出该先打谁——
+	# 精英的意义是"少数几个优先目标"，多了就等于全是杂兵。
+	var elite_cap := 3
 	var n := randi_range(2, 3) + int(floor(float(_tier - 1) * 0.5))
 	n = mini(n, cap - alive)
 	for i in n:
 		# 精英兵的出现概率随档位爬升，但永远留一部分普通兵：
 		# 全场都是精英等于没有精英，节奏也没了。
-		var elite := _tier >= Balance.ELITE_FROM_TIER and randf() < elite_chance()
+		var elite := _tier >= Balance.ELITE_FROM_TIER and brutes < elite_cap \
+			and randf() < elite_chance()
 		var kind := "brute" if elite else "creep"
+		if elite:
+			brutes += 1
 		var c := Unit.new()
 		c.setup(kind, 1)
 		# 血量和伤害按档位滚雪球，但成长是线性的：
@@ -1014,6 +1030,7 @@ func _process(delta: float) -> void:
 		_creep_step(delta)
 
 	_separate()
+	_update_hero_xray()
 
 	# 相机软跟随
 	camera.position = camera.position.lerp(hero.position + Vector2(0, -30), 1.0 - pow(0.001, delta))
@@ -1055,6 +1072,35 @@ func _hero_step(delta: float) -> void:
 	if _atk_cd <= 0.0:
 		_atk_cd = atk_cd()
 		_fire(hero, tgt)
+
+
+## 主角被"身前"的单位挡住时打开透视。
+## y_sort 会让 y 更大的单位画在上面，这对场景是对的，但对主角是致命的：
+## 石像体型是主角的两倍多，它一站在前面，玩家就彻底找不到自己了。
+## 所以只在"确实被身体覆盖"的时候才开，其它时候保持完全实心——
+## 一直半透明会让主角看起来像幽灵。
+func _update_hero_xray() -> void:
+	var on := false
+	if hero != null and not hero.dead:
+		var hr: float = float(hero.def["push_r"])
+		# Boss 不在 creeps 里，要单独算
+		for u in ([boss] if boss != null else []):
+			if u != null and not u.dead and _occludes(u, hr):
+				on = true
+		if not on:
+			for c in creeps:
+				if not c.dead and _occludes(c, hr):
+					on = true
+					break
+	hero.set_xray(on)
+
+
+func _occludes(u: Unit, hr: float) -> bool:
+	var dy: float = u.position.y - hero.position.y
+	# 只认"在我前面、且身体高度还盖着我"的：4px 容差避免同排抖动
+	if dy <= 4.0 or dy > float(u.def["height"]) * 1.10:
+		return false
+	return absf(u.position.x - hero.position.x) < float(u.def["push_r"]) * 0.85 + hr * 0.55
 
 
 func _creep_step(delta: float) -> void:
@@ -1282,8 +1328,16 @@ func _separate() -> void:
 			var min_d: float = float(a.def["push_r"]) + float(b.def["push_r"])
 			if d < min_d and d > 0.001:
 				var push := (b.position - a.position) / d * (min_d - d) * 0.5
-				a.position -= push
-				b.position += push
+				# Boss 是"不可推动的墙"：它一被推就会无视剧情脚本站到奇怪的位置，
+				# 而它一旦压住主角，主角整张图就消失了（体型差两倍多）。
+				# 所以和 Boss 的碰撞把位移**全给另一方**，Boss 自己不动。
+				if b == boss:
+					a.position -= push * 2.0
+				elif a == boss:
+					b.position += push * 2.0
+				else:
+					a.position -= push
+					b.position += push
 
 
 func def_height(u: Unit) -> float:

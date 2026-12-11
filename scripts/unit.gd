@@ -48,6 +48,9 @@ var _dying := false              # die() 只执行一次
 const FALLEN := -1.48            # 倒地角度（局部，实际世界角度再乘 facing）
 var _base_scale := Vector2.ONE    # 贴图原始缩放，pulse 的绝对基准
 var _pulse_amt := 0.0             # 出手/受击的挤压量，时间驱动
+var _rim_base := 0.0              # 轮廓光基准强度（透视时要在它之上加码）
+var _rim_w := 3.0                 # 轮廓光基准宽度
+var _xray := false                # 是否被身前单位挡住，正在"透视"
 
 static var _soft_dot: Texture2D
 
@@ -103,9 +106,12 @@ func _build() -> void:
 	mat.set_shader_parameter("width", 2.0 if kind == "hero" else 1.8)
 	mat.set_shader_parameter("strength", 0.9)
 	if kind == "hero":
-		mat.set_shader_parameter("rim_color", Color(1.0, 0.87, 0.60))
-		mat.set_shader_parameter("rim_strength", 0.88)
-		mat.set_shader_parameter("rim_width", 4.2)
+		# 主角贴图是深绿近黑，而场地也是暗绿褐——两者明度几乎一样，
+		# 结果就是"玩家找不到自己在哪"。Dota2 里所有英雄都带强轮廓光不是审美，
+		# 是功能性的：任何背景、任何特效下面都必须能一眼认出自己。
+		mat.set_shader_parameter("rim_color", Color(1.0, 0.90, 0.62))
+		mat.set_shader_parameter("rim_strength", 1.20)
+		mat.set_shader_parameter("rim_width", 5.6)
 		mat.set_shader_parameter("foot_floor", 0.22)
 	elif kind == "boss":
 		mat.set_shader_parameter("rim_color", Color(1.0, 0.62, 0.30))
@@ -125,6 +131,8 @@ func _build() -> void:
 		mat.set_shader_parameter("rim_width", 2.6)
 		mat.set_shader_parameter("foot_floor", 0.16)
 	_mat = mat
+	_rim_base = float(mat.get_shader_parameter("rim_strength"))
+	_rim_w = float(mat.get_shader_parameter("rim_width"))
 	_sprite.material = mat
 	add_child(_sprite)
 
@@ -141,6 +149,10 @@ func _build() -> void:
 		_tint = Color(1.45, 0.48, 1.72)
 	elif kind == "boss":
 		_tint = Color(1.20, 0.92, 0.84)
+	elif kind == "hero":
+		# 抬亮 18%：贴图原画偏暗（深绿近乎黑），不抬亮在暗场地里只剩轮廓；
+		# 但抬太多会"发白"，绿色会退成灰绿，所以只抬到能看清盔甲纹路为止。
+		_tint = Color(1.18, 1.21, 1.13)
 	else:
 		_tint = Color(1.0, 1.0, 1.0)
 	mat.set_shader_parameter("tint", _tint)
@@ -164,12 +176,14 @@ func _build() -> void:
 # ---------------------------------------------------------------- 绘制
 func _draw_ring() -> void:
 	var r: float = _ring.get_meta("r", 24.0)
-	var col := Color(0.86, 1.00, 0.58, 0.92) if team == 0 else Color(0.95, 0.35, 0.30, 0.45)
-	_ring.draw_arc(Vector2.ZERO, r, 0.0, TAU, 56, col, 3.0, true)
-	_ring.draw_arc(Vector2.ZERO, r - 3.4, 0.0, TAU, 56, Color(col.r, col.g, col.b, col.a * 0.30), 1.4, true)
+	# 主角用亮金而不是黄绿：场地本身就是暗绿褐，黄绿环会直接融进地面。
+	# 金色是场上唯一的高明度暖色，无论站在地砖、血泊还是糖浆上都能跳出来。
+	var col := Color(1.00, 0.84, 0.36, 0.95) if team == 0 else Color(0.95, 0.35, 0.30, 0.45)
+	_ring.draw_arc(Vector2.ZERO, r, 0.0, TAU, 56, col, 3.4, true)
+	_ring.draw_arc(Vector2.ZERO, r - 3.8, 0.0, TAU, 56, Color(col.r, col.g, col.b, col.a * 0.28), 1.4, true)
 	# 外侧一圈淡光：贴在暗地上像"地灯"，主角位置一眼可见
 	if team == 0:
-		_ring.draw_arc(Vector2.ZERO, r + 3.0, 0.0, TAU, 56, Color(col.r, col.g, col.b, 0.20), 5.0, true)
+		_ring.draw_arc(Vector2.ZERO, r + 3.4, 0.0, TAU, 56, Color(col.r, col.g, col.b, 0.26), 6.0, true)
 
 
 func _draw_bar() -> void:
@@ -411,6 +425,20 @@ func pulse(strength: float = 1.0) -> void:
 	# 出手/施法/受击的挤压反馈：只累加一个量，实际形变在 _process 里统一施加。
 	# 这样不管调用多密，形变上限都被钉死在 10%~30%，不会累积。
 	_pulse_amt = maxf(_pulse_amt, clampf(strength, 0.0, 3.0))
+
+
+## 被身前的大单位（石像）挡住时打开"透视"。
+## 只是调低 alpha 会变成半透明的鬼影，所以同时把轮廓光加宽加亮、
+## 并把颜色往冷白压——就算只剩个形状，也能一眼认出"那是我"。
+func set_xray(v: bool) -> void:
+	if v == _xray or _mat == null:
+		return
+	_xray = v
+	# 主角已经画在所有单位之上了，所以透视只需要"示意一下被包住了"，
+	# 不需要真的半透明到 46%——那样反而像掉血濒死。
+	_mat.set_shader_parameter("rim_strength", _rim_base + 0.25 if v else _rim_base)
+	_mat.set_shader_parameter("rim_width", _rim_w * 1.35 if v else _rim_w)
+	_mat.set_shader_parameter("fade", 0.82 if v else 1.0)
 
 
 func hp_ratio() -> float:

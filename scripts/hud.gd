@@ -539,10 +539,12 @@ func _draw_joy() -> void:
 	var r := _joy_base_r
 
 	# 底盘：阶梯圆做出径向渐变（draw_circle 只能纯色）
+	# 必须留透：主角走到屏幕左下角时会被摇杆整个盖住，
+	# 摇杆从这个角度看就是一块挡在角色身上的黑饼。能看见底下的人比"按钮扎实"重要。
 	var steps := 7
 	for i in steps:
 		var k := 1.0 - float(i) / float(steps)
-		_joy_layer.draw_circle(c, r * k, Color(0.06, 0.05, 0.04, 0.10 + 0.30 * a))
+		_joy_layer.draw_circle(c, r * k, Color(0.06, 0.05, 0.04, 0.05 + 0.16 * a))
 	# 外圈琥珀描边 + 内圈暗环
 	_joy_layer.draw_arc(c, r, 0.0, TAU, 64, Color(C_EDGE.r, C_EDGE.g, C_EDGE.b, 0.30 * a), 2.0, true)
 	_joy_layer.draw_arc(c, r * 0.995, 0.0, TAU, 64, Color(C_EDGE_DIM.r, C_EDGE_DIM.g, C_EDGE_DIM.b, 0.55 * a), 1.0, true)
@@ -587,10 +589,12 @@ func _draw_buttons() -> void:
 		var cd: float = _cd[i] if i < _cd.size() else 0.0
 		var ready := cd <= 0.001
 
-		# 键底：阶梯圆
-		for k in 5:
-			var kk := 1.0 - float(k) / 6.0
-			_btn_layer.draw_circle(c, r * kk, Color(0.13, 0.11, 0.085, 0.80))
+		# 键底：阶梯圆。0.80 x 5 层叠出来的中心几乎是纯黑饼，
+		# 角色一走到右下角就被整个吃掉——按键"扎实"不如"能看见底下的人"重要。
+		# 减到 4 层 x 0.30：边缘仍有清晰的圆轮廓，中心能透过去看到角色。
+		for k in 4:
+			var kk := 1.0 - float(k) / 5.0
+			_btn_layer.draw_circle(c, r * kk, Color(0.13, 0.11, 0.085, 0.30))
 		# 就绪时外圈亮一点，冷却时压暗
 		var edge_a := 0.95 if ready else 0.34
 		if down:

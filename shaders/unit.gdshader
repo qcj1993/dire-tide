@@ -47,6 +47,11 @@ uniform float rim_width : hint_range(0.0, 12.0) = 3.2;
 uniform float rim_strength : hint_range(0.0, 1.5) = 0.0;
 uniform float foot_floor : hint_range(-0.5, 1.0) = 0.0;
 
+// 遮挡透视：被身前的大单位（石像）挡住时，主角要能被"看穿"。
+// 同样只能走 uniform —— 结尾 COLOR = outc 会把 Sprite2D.modulate 整条冲掉，
+// 所以任何透明度、染色都必须在这里做。
+uniform float fade : hint_range(0.0, 1.0) = 1.0;
+
 void vertex() {
 	float foot_y = half_h;
 
@@ -122,9 +127,21 @@ void fragment() {
 	}
 
 	// 受击闪白：走着色器而不是 modulate，因为 modulate 只能乘、永远闪不到纯白
+	// 但不能闪到接近纯白：暗描边还是黑的，主体一白就变成"白色剪纸"，
+	// 玩家第一反应是贴图坏了。0.55 是"亮了一下"和"变成剪影"的分界线。
 	if (flash > 0.001) {
-		outc.rgb = mix(outc.rgb, vec3(1.0, 0.95, 0.88), clamp(flash, 0.0, 1.0) * 0.9);
+		outc.rgb = mix(outc.rgb, vec3(1.0, 0.95, 0.88), clamp(flash, 0.0, 1.0) * 0.55);
 	}
 
-	COLOR = outc;
+	// 透视时不要"整体调淡变鬼影"：透明度降一半的同时把不透明部分压向剪影色，
+	// 保留轮廓光那一圈最亮，读起来是"隔着东西也能看见自己的形状"。
+	vec3 col = outc.rgb;
+	float a_out = outc.a;
+	if (fade < 0.999) {
+		a_out = outc.a * fade;
+		// 被看穿的部分压成偏冷的剪影，避免半透明时颜色糊成一团脏色
+		col = mix(col, vec3(0.55, 0.72, 0.95), 0.45);
+	}
+
+	COLOR = vec4(col, a_out);
 }

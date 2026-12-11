@@ -243,19 +243,21 @@ static func _burst_nova(parent: Node, p: Vector2, color: Color) -> void:
 	var cold := color.darkened(0.20)
 
 	# 白核：小、快、不过曝（以前纯白 204px 直接烧成一块白盘）
-	var pop := _glow(parent, p + Vector2(0, -8), Color(1, 1, 1, 0.0), 30.0, 0.9)
+	# 第二版再收一次：核在角色胸口位置，叠上 haze 之后整个中心是纯白，
+	# 主角当场消失。核的作用只是"点亮一瞬"，不是当灯泡用。
+	var pop := _glow(parent, p + Vector2(0, -8), Color(1, 1, 1, 0.0), 20.0, 0.9)
 	var ps := pop.scale
 	var pt := pop.create_tween()
 	pt.set_parallel(true)
 	pt.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	pt.tween_property(pop, "modulate:a", 0.46, 0.03)
-	pt.tween_property(pop, "scale", ps * 2.00, 0.30)
-	pt.chain().tween_property(pop, "modulate:a", 0.0, 0.14)
+	pt.tween_property(pop, "modulate:a", 0.26, 0.03)
+	pt.tween_property(pop, "scale", ps * 1.70, 0.26)
+	pt.chain().tween_property(pop, "modulate:a", 0.0, 0.12)
 	pt.chain().tween_callback(pop.queue_free)
 
 	# 双环错时外扩：贴地压扁，读作"从脚下炸开"
 	_ring_wave(parent, p, hot, 168.0, 0.40, 0.0, 0.95)
-	_haze(parent, p, color, 290.0, 0.18, 0.34)
+	_haze(parent, p, color, 230.0, 0.10, 0.30)
 	_ring_wave(parent, p, color, 116.0, 0.30, 0.05, 0.80)
 
 	# 碎冰四散
