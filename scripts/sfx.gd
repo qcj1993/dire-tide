@@ -25,6 +25,7 @@ var _players: Array[AudioStreamPlayer] = []
 var _next := 0
 var _last: Dictionary = {}                      # id -> 上次播放的引擎时间
 var _mus: AudioStreamPlayer                     # 环境底噪：单声道、常驻
+var _bgm_fade: Tween                            # 底噪的淡入/淡出 tween，重开时要能接管
 
 var _seed := 1
 
@@ -211,24 +212,32 @@ func play_var(id: String, vol_db := 0.0, spread := 0.06) -> void:
 ##   ③ 生成放到首帧之后（call_deferred + 一帧等待）：40 万采样写进
 ##      AudioStreamWAV 要 100ms 级的时间，塞在 _ready 里会让开场白屏一下。
 func start_bgm() -> void:
-	if _mus == null or _mus.playing:
+	if _mus == null:
 		return
+	# 关键：不能只看 _mus.playing。结算时 stop_bgm 起的淡出 tween 被慢动作
+	# time_scale=0.35 拖长，玩家快速点"再来一局"时 _mus 还 playing，
+	# 若直接 return，那个残留 tween 随后会把 BGM stop 掉 —— 新一局永久静音。
+	# 所以先把未跑完的淡出接管掉，再无条件重新淡入。
+	if _bgm_fade != null and _bgm_fade.is_valid():
+		_bgm_fade.kill()
+	_bgm_fade = null
 	if _mus.stream == null or _mus.stream.data.is_empty():
 		_build_music_deferred()
 		return
-	# 重开一局：底噪已经生成过，直接淡回来就行
+	_mus.play()                       # 已在播也无害：Godot 对同一 stream 的 play 是幂等的
 	_mus.volume_db = -46.0
-	_mus.play()
-	var t := create_tween()
-	t.tween_property(_mus, "volume_db", -26.0, 1.5)
+	_bgm_fade = create_tween()
+	_bgm_fade.tween_property(_mus, "volume_db", -26.0, 1.5)
 
 
 func stop_bgm(fade := 0.8) -> void:
 	if _mus == null or not _mus.playing:
 		return
-	var t := create_tween()
-	t.tween_property(_mus, "volume_db", -60.0, fade)
-	t.tween_callback(_mus.stop)
+	if _bgm_fade != null and _bgm_fade.is_valid():
+		_bgm_fade.kill()
+	_bgm_fade = create_tween()
+	_bgm_fade.tween_property(_mus, "volume_db", -60.0, fade)
+	_bgm_fade.tween_callback(_mus.stop)
 
 
 func _build_music_deferred() -> void:
@@ -242,9 +251,9 @@ func _build_music_deferred() -> void:
 	_mus.stream = w
 	_mus.play()
 	print("[BGM] ready %.2fs loop=%d loop_end=%d" % [w.get_length(), w.loop_mode, w.loop_end])
-	var t := create_tween()
 	_mus.volume_db = -46.0
-	t.tween_property(_mus, "volume_db", -26.0, 3.0)
+	_bgm_fade = create_tween()
+	_bgm_fade.tween_property(_mus, "volume_db", -26.0, 3.0)
 
 
 func _synth_music(dur: float) -> AudioStreamWAV:

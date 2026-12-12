@@ -1176,6 +1176,23 @@ func _selfcheck_lifecycle() -> void:
 		Sfx.set_muted(true)
 	elif not had:
 		DirAccess.remove_absolute(ProjectSettings.globalize_path("user://settings.cfg"))
+	# BGM 快速重开：结算淡出被慢动作拖长时，新一局不能永久静音。
+	# 异步跑，不阻塞 _ready；用真实时间等待淡入完成。
+	_selfcheck_bgm_restart()
+
+
+## 自测"结算淡出未结束就重开"这条时序：曾经导致新一局永久静音。
+func _selfcheck_bgm_restart() -> void:
+	await get_tree().process_frame
+	Sfx.stop_bgm(0.5)
+	await get_tree().create_timer(0.1, true, false, true).timeout
+	Sfx.start_bgm()
+	await get_tree().create_timer(1.4, true, false, true).timeout
+	var mus: AudioStreamPlayer = Sfx.get("_mus")
+	var ok := mus != null and mus.playing and mus.volume_db > -40.0
+	print("[BGM_RESTART_CHECK] playing=", mus.playing if mus else "null",
+		" vol=", snappedf(mus.volume_db, 1) if mus else "n/a",
+		" -> ", "PASS" if ok else "FAIL")
 
 
 func _set_bg_paused(v: bool) -> void:
