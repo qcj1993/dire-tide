@@ -10,6 +10,11 @@ extends Node2D
 ## 场景全代码搭，只有 main.tscn 一个节点挂本脚本。
 
 const WORLD := Vector2(2600, 1700)
+## 相机在场地外还能走多远。640x720 视口在 zoom 1.28 下可视约 1000x562，
+## 边距取 220 时，主角贴四边后的屏幕位置约 (332/947, 332/387)——
+## 全部落在 HUD 的空白区里，既不会压在顶部血条下，也不会钻进技能键/摇杆里。
+## 这个值同时决定场地外那圈延伸地面的宽度（ground_pad.gd）。
+const CAM_PAD := 220.0
 
 var ground: Sprite2D
 var decor: Sprite2D
@@ -39,6 +44,7 @@ var _wave_t := 3.0
 var _dead_t := 0.0
 var _shake := 0.0
 var _vat_demo := -1.0       # >=0 时进入存糖演示（值=初始液面），仅截图用
+var _corner := ""           # --corner=tl/tr/bl/br：把主角按到世界四角，验收边缘可读性
 var _auto := false          # --auto：无人值守连放技能，给截图验收用
 var _auto_t := 0.0
 var _auto_i := 0
@@ -88,8 +94,10 @@ var _hitstops := 0               # 验收计数：确认顿帧真的触发过
 # 手游场景里接个电话、切出去回个消息是家常便饭。不暂停的话，
 # 回来时糖心已经掉光、计时和刷怪全乱了——玩家只会觉得"这游戏有 bug"。
 var _bg_suspended := false
+var _user_paused := false        # 玩家手动暂停（暂停键），与切后台的 _bg_suspended 互不覆盖
 var _resume_guard := false        # 回前台第一帧丢弃后台累积的大 delta
 var _lifecycle_check := false     # --lifecyclecheck：自测后台暂停 + 静音持久化
+var _pause_demo := false          # --pause：自动按一次暂停再继续，验遮罩与"时间真的冻住"
 
 # ---- 通关机器人（--bot，只用于端到端验收）----
 # 它会自己打怪、攒糖、回罐存糖、够了就买装备。
@@ -128,6 +136,10 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a == "--lifecyclecheck":
 			_lifecycle_check = true
+		elif a == "--pause":
+			# 验收用：1.6s 后按一次暂停、停 2s 再继续，截遮罩并核对局内时间冻住
+			_demo_run = true
+			_pause_demo = true
 		elif a == "--auto":
 			_auto = true
 		elif a == "--walk":
@@ -207,6 +219,12 @@ func _ready() -> void:
 			var pb := a.split("=")
 			_bot_gear_n = 2 if pb.size() < 2 else int(pb[1])
 			_bot = true
+		elif a.begins_with("--corner"):
+			# 验收用：主角按到世界四角（tl/tr/bl/br），专查"贴边时被 HUD 压住"这类问题。
+			# 只在演示局里跑，不刷怪、不写存档。
+			_demo_run = true
+			var pc := a.split("=")
+			_corner = String(pc[1]) if pc.size() > 1 else "br"
 		elif a.begins_with("--tier"):
 			# 验收用：直接把时钟拨到第 N 波，看精英兵和加压提示
 			var parts2 := a.split("=")
@@ -223,6 +241,18 @@ func _ready() -> void:
 		if camera != null:
 			camera.position = v0.global_position + Vector2(0, -40)
 		print("[VATDEMO] fill=", _vat_fill, " at ", v0.global_position)
+	if _corner != "":
+		# 直接把人和相机一起按到角落：相机跟随是插值的，只挪人不挪相机
+		# 会拍到"还在路上"的假象，验收就白做了。
+		var sv := _corner.substr(0, 1)          # t / b
+		var sh := _corner.substr(1, 1)          # l / r
+		var cx := 40.0 if sh == "l" else WORLD.x - 40.0
+		var cy := 40.0 if sv == "t" else WORLD.y - 40.0
+		hero.position = Vector2(cx, cy)
+		hero.face_to(1.0 if cx < WORLD.x * 0.5 else -1.0)
+		if camera != null:
+			camera.position = hero.position + Vector2(0, -30)
+		print("[CORNER] hero=", hero.position, " cam=", camera.position)
 	_bind_gear()
 	_recalc_stats()
 	_build_arrow()
@@ -270,6 +300,27 @@ func _ready() -> void:
 		" gear=", _owned)
 	if _lifecycle_check:
 		_selfcheck_lifecycle()
+	if _pause_demo:
+		_run_pause_demo()
+
+
+## --pause：按一次暂停、停两秒、再继续。三件事一起验：
+## 遮罩画得出来、暂停期间局内时间真的不动、继续之后时间接着走。
+## 定时器必须 process_always=true：树都冻住了，普通 timer 根本不会到点。
+func _run_pause_demo() -> void:
+	await get_tree().create_timer(1.6, true, false, true).timeout
+	var t0 := _elapsed
+	_set_user_paused(true)
+	await get_tree().create_timer(2.0, true, false, true).timeout
+	var t1 := _elapsed
+	print("[PAUSE_DEMO] 冻住 2s：elapsed ", snappedf(t0, 0.01), " -> ", snappedf(t1, 0.01),
+		" paused=", get_tree().paused, " hud=", hud._paused_ui if hud != null else "null",
+		" -> ", "PASS" if absf(t1 - t0) < 0.001 and get_tree().paused else "FAIL")
+	_set_user_paused(false)
+	await get_tree().create_timer(1.4, true, false, true).timeout
+	print("[PAUSE_DEMO] 继续后 elapsed=", snappedf(_elapsed, 0.01),
+		" paused=", get_tree().paused, " -> ",
+		"PASS" if not get_tree().paused and _elapsed > t1 else "FAIL")
 
 
 # ---------------------------------------------------------------- 存糖指向
@@ -557,6 +608,14 @@ func _build_ground() -> void:
 	ground.name = "Ground"
 	ground.texture = load("res://assets/map/ground.png")
 	ground.centered = false
+	# 地面要比场地大一圈（见 CAM_PAD）：相机在贴边时还得能把主角放在画面中间。
+	# 这里直接把同一张图等比放大，而不是"再铺一层补边"——
+	# 补边那版实测在地面与补层的交界处有一条可见的矩形接缝（两块画出来的色调对不上）。
+	# 这张图是均匀的草土噪点（四边采样与中心同调、没有水洼裂缝这类大尺度地物），
+	# 等比放大 26% 看不出差别，但只剩一次绘制、没有边界。
+	var k := (WORLD.y + CAM_PAD * 2.0) / WORLD.y
+	ground.scale = Vector2(k, k)
+	ground.position = Vector2(-(WORLD.x * k - WORLD.x) * 0.5, -CAM_PAD)
 	ground.z_index = -100
 	add_child(ground)
 
@@ -817,10 +876,12 @@ func _add_hero_light(u: Unit) -> void:
 func _build_camera() -> void:
 	camera = Camera2D.new()
 	camera.name = "Cam"
-	camera.limit_left = 0
-	camera.limit_top = 0
-	camera.limit_right = int(WORLD.x)
-	camera.limit_bottom = int(WORLD.y)
+	# 边界往外让 CAM_PAD：夹在场地线上时，主角贴边就会被顶到屏幕边缘、
+	# 钻进顶部血条或右下技能键底下。让出去的这圈由 ground_pad 补地面。
+	camera.limit_left = int(-CAM_PAD)
+	camera.limit_top = int(-CAM_PAD)
+	camera.limit_right = int(WORLD.x + CAM_PAD)
+	camera.limit_bottom = int(WORLD.y + CAM_PAD)
 	camera.zoom = Vector2(1.28, 1.28)
 	camera.position = hero.position + Vector2(0, -30)
 	add_child(camera)
@@ -878,6 +939,8 @@ func _build_hud() -> void:
 	add_child(hud)
 	hud.move_dir.connect(func(v: Vector2) -> void: _joy = v)
 	hud.skill_pressed.connect(_on_skill_pressed)
+	hud.pause_pressed.connect(func() -> void: _set_user_paused(true))
+	hud.resume_pressed.connect(func() -> void: _set_user_paused(false))
 
 
 func _on_skill_pressed(idx: int) -> void:
@@ -1199,13 +1262,34 @@ func _set_bg_paused(v: bool) -> void:
 	if v == _bg_suspended:
 		return
 	_bg_suspended = v
-	get_tree().paused = v
-	Sfx.set_bg_paused(v)
-	if not v:
-		# 回前台标记：下一帧丢弃后台攒下的大 delta，防止一次 _process
-		# 把几秒的伤害/刷怪/计时全结算掉。
+	_apply_pause()
+	print("[LIFECYCLE] bg_paused=", v, " user=", _user_paused)
+
+
+## 手动暂停（右上角暂停键 / 暂停遮罩）。
+## 和切后台是两条独立开关：任何一条生效就冻住整棵树，两条都松开才真的继续。
+## 不能合成一个 bool —— 否则"暂停着切出去、回来就自动继续了"，
+## 或者"切后台时按了暂停、回前台反而解冻"，两种都很难查。
+func _set_user_paused(v: bool) -> void:
+	if v == _user_paused:
+		return
+	if v and _result != 0:
+		return                      # 已经结算了就别再暂停：结算卡才是当下要处理的东西
+	_user_paused = v
+	_apply_pause()
+	if hud != null:
+		hud.set_paused_ui(v)
+	print("[LIFECYCLE] user_paused=", v)
+
+
+func _apply_pause() -> void:
+	var p := _bg_suspended or _user_paused
+	get_tree().paused = p
+	Sfx.set_bg_paused(p)
+	if not p:
+		# 解冻标记：下一帧丢弃冻结期间攒下的大 delta，
+		# 否则一次 _process 就把几秒的伤害/刷怪/计时全结算掉。
 		_resume_guard = true
-	print("[LIFECYCLE] paused=", v)
 
 
 func _process(delta: float) -> void:

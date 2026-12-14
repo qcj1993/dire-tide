@@ -32,6 +32,9 @@ func _ready() -> void:
 			_times.append(v)
 	_times.sort()
 	_active = true
+	# 验收器必须不受暂停影响：--pause 这类开关就是要"暂停着截图"，
+	# 如果它自己也跟着冻住，就永远拍不到暂停遮罩。
+	process_mode = Node.PROCESS_MODE_ALWAYS
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(_out_dir))
 	print("[CAP] armed ", _times, " -> ", _out_dir)
 

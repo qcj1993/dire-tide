@@ -15,6 +15,8 @@ extends CanvasLayer
 signal move_dir(v: Vector2)      # 已归一化，长度 0~1 表示推杆幅度
 signal skill_pressed(idx: int)   # 0=普攻 1..3=技能
 signal item_buy(id: String)      # 点了商店里某件装备
+signal pause_pressed             # 点了暂停键
+signal resume_pressed            # 暂停遮罩上点了"继续"
 
 # ---- 布局（按实际视口重算，不写死 1280） ----
 var _w := 1280.0
@@ -56,6 +58,9 @@ var _shop_btn_c := Vector2.ZERO
 var _shop_btn_r := 26.0
 var _mute_btn_c := Vector2.ZERO
 var _mute_btn_r := 20.0
+var _pause_btn_c := Vector2.ZERO
+var _pause_btn_r := 20.0
+var _paused_ui := false          # 手动暂停：遮罩开着时只认"继续"
 var _muted := false
 var _shop_panel := Rect2()
 var _shop_cards: Array[Rect2] = []
@@ -83,6 +88,7 @@ var _boss_layer: Control
 var _shop_layer: Control
 var _result_layer: Control
 var _hint_layer: Control
+var _pause_layer: Control
 var _flash_rect: TextureRect
 
 # ---- 新手提示 ----
@@ -103,6 +109,9 @@ const C_WARM := Color(1.0, 0.82, 0.48, 1.0)
 
 func _ready() -> void:
 	layer = 10
+	# 暂停时整棵树是冻住的，HUD 必须自己还能收到触摸，否则"继续"按不动。
+	# 手动暂停键就是靠这一行才成立的。
+	process_mode = Node.PROCESS_MODE_ALWAYS
 	# 静音偏好由 Sfx 在启动时从 user:// 恢复，喇叭图标必须跟它同步，
 	# 否则"没声音但图标显示有声"，玩家会反复去点那个按钮。
 	_muted = Sfx.muted
@@ -132,6 +141,9 @@ func _ready() -> void:
 	# 注意 add_child 顺序就是绘制顺序，所以它必须先于 result_layer 建。
 	_hint_layer = _add_layer()
 	_hint_layer.draw.connect(_draw_hint)
+	# 暂停遮罩压在提示条之上、结算卡之下：结算卡是终局，暂停不该盖住它。
+	_pause_layer = _add_layer()
+	_pause_layer.draw.connect(_draw_pause)
 	# 结算卡必须压在所有层之上（含商店），否则赢了还能看见技能键在闪
 	_result_layer = _add_layer()
 	_result_layer.draw.connect(_draw_result)
@@ -221,6 +233,9 @@ func _layout_shop() -> void:
 	# 静音键挂在糖罐左边，比它小一圈：它是"设置"，不该和主操作抢同等视觉重量
 	_mute_btn_r = _shop_btn_r * 0.76
 	_mute_btn_c = Vector2(_shop_btn_c.x - _shop_btn_r - _mute_btn_r - 9.0, _shop_btn_c.y)
+	# 暂停键再往左一格，和静音同尺寸。三个设置类按钮排成一行，都不碰操作区。
+	_pause_btn_r = _mute_btn_r
+	_pause_btn_c = Vector2(_mute_btn_c.x - _mute_btn_r - _pause_btn_r - 9.0, _shop_btn_c.y)
 
 	# 面板必须止步于技能键上方：右下三个技能键是常驻操作区，
 	# 商店把它们盖住的话，玩家每次买东西都得先关面板才能打，手感直接断掉。
@@ -274,11 +289,20 @@ func _input(event: InputEvent) -> void:
 
 
 func _press(idx: int, pos: Vector2) -> void:
+	# 暂停遮罩开着时，整屏只认"继续"。这一条必须在最前面：
+	# 遮罩下面就是技能键和摇杆，漏一个过去就是"暂停了还在放大招"。
+	if _paused_ui:
+		resume_pressed.emit()
+		return
 	# 结算卡开着就只认那一个按钮，其他一律吃掉。
 	# 不能只"忽略"——手指落在技能键上仍会触发放技能，赢了还在打空气。
 	if _result != 0:
 		if _res_t > 0.99 and _result_btn_rect().has_point(pos):
 			_restart()
+		return
+	# 暂停键排在所有操作之前：它和摇杆/技能键都不重叠，任何时候都能按到。
+	if pos.distance_to(_pause_btn_c) <= _pause_btn_r * 1.35:
+		pause_pressed.emit()
 		return
 	# 静音键永远最优先：它在最右上角，和任何操作区都不重叠，
 	# 必须保证"任何时候一按就能静音"——包括商店开着的时候。
@@ -510,6 +534,10 @@ func _draw_hint() -> void:
 
 
 func _process(delta: float) -> void:
+	# 暂停中不推进任何 HUD 动画：冷却扇、狂暴呼吸、提示条都该"冻住"，
+	# 否则回来时冷却已经转完了，等于暂停偷了技能时间。
+	if _paused_ui:
+		return
 	# 冷却走完要把按钮还原（外部只在变化时调用不够，扇形要连续缩）
 	var dirty := false
 	for i in _cd.size():
@@ -894,6 +922,25 @@ func _draw_shop() -> void:
 			_shop_layer.draw_arc(mc + Vector2(uu * 0.34, 0.0),
 				uu * (0.72 + 0.46 * float(k)), -0.72, 0.72, 14, col_ic, 1.7, true)
 
+	# ---- 暂停键 ----
+	# 图标在"暂停/继续"之间切换：暂停时画三角（点了就继续），平时画两道竖条。
+	var pr := _pause_btn_r
+	var pc := _pause_btn_c
+	_shop_layer.draw_circle(pc, pr, Color(0.10, 0.085, 0.065, 0.74))
+	_shop_layer.draw_arc(pc, pr, 0.0, TAU, 32,
+		Color(C_EDGE_DIM.r, C_EDGE_DIM.g, C_EDGE_DIM.b, 0.85 if _paused_ui else 1.0), 1.6, true)
+	var pu := pr * 0.46
+	var col_p := Color(0.94, 0.86, 0.68, 0.92)
+	if _paused_ui:
+		_shop_layer.draw_colored_polygon(PackedVector2Array([
+			pc + Vector2(-pu * 0.52, -pu * 0.90),
+			pc + Vector2(pu * 0.92, 0.0),
+			pc + Vector2(-pu * 0.52, pu * 0.90),
+		]), col_p)
+	else:
+		_shop_layer.draw_rect(Rect2(pc + Vector2(-pu * 0.82, -pu * 0.92), Vector2(pu * 0.60, pu * 1.84)), col_p)
+		_shop_layer.draw_rect(Rect2(pc + Vector2(pu * 0.22, -pu * 0.92), Vector2(pu * 0.60, pu * 1.84)), col_p)
+
 	if not _shop_open:
 		return
 
@@ -1085,6 +1132,42 @@ func _draw_result() -> void:
 
 
 # ---------------------------------------------------------------- 受击红晕
+## 手动暂停遮罩。
+## 压暗整屏是必要的：只冻结画面而不给任何提示，玩家会以为是卡死/掉帧。
+## 交互上整屏都能点（"继续"），不做小按钮——暂停时玩家的手指是随便落下的。
+func _draw_pause() -> void:
+	if not _paused_ui:
+		return
+	var f := ThemeDB.fallback_font
+	_pause_layer.draw_rect(Rect2(Vector2.ZERO, Vector2(_w, _h)),
+		Color(0.025, 0.030, 0.026, 0.62))
+	var cy := _h * 0.5
+	# 两道竖条 + 标题，和右上角那个键同一个语言
+	var ic := Vector2(_w * 0.5, cy - _h * 0.075)
+	var s := _h * 0.020
+	_pause_layer.draw_rect(Rect2(ic + Vector2(-s * 0.95, -s * 1.15), Vector2(s * 0.68, s * 2.3)),
+		Color(C_WARM.r, C_WARM.g, C_WARM.b, 0.94))
+	_pause_layer.draw_rect(Rect2(ic + Vector2(s * 0.27, -s * 1.15), Vector2(s * 0.68, s * 2.3)),
+		Color(C_WARM.r, C_WARM.g, C_WARM.b, 0.94))
+	_pause_layer.draw_string(f, Vector2(0, cy + _h * 0.005), "已暂停",
+		HORIZONTAL_ALIGNMENT_CENTER, _w, int(_h * 0.048), C_TEXT)
+	_pause_layer.draw_line(Vector2(_w * 0.5 - _h * 0.10, cy + _h * 0.042),
+		Vector2(_w * 0.5 + _h * 0.10, cy + _h * 0.042),
+		Color(C_EDGE_DIM.r, C_EDGE_DIM.g, C_EDGE_DIM.b, 0.55), 1.4, true)
+	_pause_layer.draw_string(f, Vector2(0, cy + _h * 0.100), "点任意位置继续 · 本局已冻结",
+		HORIZONTAL_ALIGNMENT_CENTER, _w, int(_h * 0.026),
+		Color(C_TEXT.r, C_TEXT.g, C_TEXT.b, 0.70))
+
+
+## 由 game 调用：暂停开关变化时同步遮罩与右上角图标。
+func set_paused_ui(v: bool) -> void:
+	if v == _paused_ui:
+		return
+	_paused_ui = v
+	_pause_layer.queue_redraw()
+	_shop_layer.queue_redraw()
+
+
 func _vignette_tex() -> Texture2D:
 	var g := Gradient.new()
 	g.offsets = PackedFloat32Array([0.0, 0.45, 0.80, 1.0])

@@ -56,6 +56,16 @@ func _make_noise() -> Texture2D:
 
 
 # ---------------------------------------------------------------- 暗斑
+## 一块软暗斑。
+## 为什么不用 draw_colored_polygon 画大椭圆：点数一少，半径 200 的"斑"
+## 会露出十几段直边，在暗地上直接读成"贴了块菱形铁板"（截图里能看到
+## 主角脚边那块硬边多边形）。软圆贴图中心实、边缘渐隐，没有边。
+## 这张图 SkillFx 已经有（技能贴地用同一张），直接复用，不额外占显存。
+func _soft(p: Vector2, rx: float, ry: float, col: Color) -> void:
+	var tex := SkillFx._dot_tex()
+	draw_texture_rect(tex, Rect2(p - Vector2(rx, ry), Vector2(rx, ry) * 2.0), false, col)
+
+
 func _draw_stains() -> void:
 	# 大块的深色淤积：泥地不可能是一整片均匀色
 	for i in 240:
@@ -63,12 +73,13 @@ func _draw_stains() -> void:
 		var rx := rng.randf_range(40.0, 210.0)
 		var ry := rx * rng.randf_range(0.32, 0.60)
 		var col := Color(0.10, 0.13, 0.09, rng.randf_range(0.05, 0.14))
-		draw_colored_polygon(_ellipse(p, rx, ry, 20), col)
+		# 软圆在边缘已经衰减，视觉半径比几何半径小，所以放大 1.45 补回来
+		_soft(p, rx * 1.45, ry * 1.45, col)
 	# 少量偏亮的苔痕，给暗斑做对比（只有亮暗都有关才有层次）
 	for i in 90:
 		var p := Vector2(rng.randf() * world.x, rng.randf() * world.y)
 		var rx := rng.randf_range(30.0, 120.0)
-		draw_colored_polygon(_ellipse(p, rx, rx * 0.45, 16),
+		_soft(p, rx * 1.4, rx * 0.45 * 1.4,
 			Color(0.34, 0.42, 0.20, rng.randf_range(0.035, 0.085)))
 
 
@@ -109,7 +120,7 @@ func _draw_trampled() -> void:
 	for i in 80:
 		var p := Vector2(rng.randf() * world.x, rng.randf() * world.y)
 		var r := rng.randf_range(26.0, 92.0)
-		draw_colored_polygon(_ellipse(p, r, r * rng.randf_range(0.34, 0.56), 18),
+		_soft(p, r * 1.4, r * rng.randf_range(0.34, 0.56) * 1.4,
 			Color(0.075, 0.070, 0.048, rng.randf_range(0.09, 0.22)))
 
 
@@ -125,14 +136,16 @@ func _draw_syrup_pools() -> void:
 		# 三层渐进过渡：单层淡外圈那版在暗地上还是硬边"地贴"，
 		# 因为 alpha 0.14 太淡看不见。三层从 0.08→0.16→0.30 逐级收紧，
 		# 边缘才真的像"渗进泥土"而不是"贴了张橙色纸"。
-		draw_colored_polygon(_ellipse(p, rx * 1.42, ry * 1.42, 24),
+		# 分段数从 22~24 提到 40+：半径 96 的外圈在 24 段时每段弦长 25px，
+		# 放大看就是"多边形水洼"。烘焙只做一次，多几十个顶点不值钱。
+		draw_colored_polygon(_ellipse(p, rx * 1.42, ry * 1.42, 48),
 			Color(0.26, 0.13, 0.035, 0.08))
-		draw_colored_polygon(_ellipse(p, rx * 1.18, ry * 1.18, 22),
+		draw_colored_polygon(_ellipse(p, rx * 1.18, ry * 1.18, 44),
 			Color(0.30, 0.145, 0.038, 0.16))
 		# 池底：外圈深、内圈亮，读作"糖浆积在凹处"。主池降到 0.44，
 		# 配合过渡层后不再是一整块实心橙色。
-		draw_colored_polygon(_ellipse(p, rx, ry, 22), Color(0.34, 0.155, 0.036, 0.44))
-		draw_colored_polygon(_ellipse(p + Vector2(0, -1.0), rx * 0.84, ry * 0.84, 20),
+		draw_colored_polygon(_ellipse(p, rx, ry, 44), Color(0.34, 0.155, 0.036, 0.44))
+		draw_colored_polygon(_ellipse(p + Vector2(0, -1.0), rx * 0.84, ry * 0.84, 40),
 			Color(0.44, 0.225, 0.055, 0.56))
 		# 上缘一条亮弧：糖浆黏、反光强，这条弧是"湿"与"干"的分界线
 		var hi := PackedVector2Array()
