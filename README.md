@@ -87,6 +87,7 @@ godot --path . -- --cap=2,8,20 --out=res://shots --tag=run
 --lifecyclecheck  自测切后台暂停 + 静音持久化 + 快速重开 BGM（跑完自动还原偏好）
 --corner=tl/tr/bl/br  把主角与相机一起按到世界四角，专查"贴边时被 HUD 压住"
 --pause           1.6s 后自动按暂停、停 2s 再继续；截图验遮罩，并核对局内时间真的冻住
+--pausehold       模拟"手指压着摇杆时切后台"（系统不补 touch-up），回来角色不能自己走
 ```
 
 ## 代码地图

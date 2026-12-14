@@ -100,6 +100,7 @@ var _user_paused := false        # 玩家手动暂停（暂停键），与切后
 var _resume_guard := false        # 回前台第一帧丢弃后台累积的大 delta
 var _lifecycle_check := false     # --lifecyclecheck：自测后台暂停 + 静音持久化
 var _pause_demo := false          # --pause：自动按一次暂停再继续，验遮罩与"时间真的冻住"
+var _pausehold_demo := false      # --pausehold：手指压着摇杆时切后台，回来不能自己跑
 
 # ---- 通关机器人（--bot，只用于端到端验收）----
 # 它会自己打怪、攒糖、回罐存糖、够了就买装备。
@@ -142,6 +143,10 @@ func _ready() -> void:
 			# 验收用：1.6s 后按一次暂停、停 2s 再继续，截遮罩并核对局内时间冻住
 			_demo_run = true
 			_pause_demo = true
+		elif a == "--pausehold":
+			# 验收用：手指压着摇杆时切后台（系统不补 touch-up），回来角色不能自己走
+			_demo_run = true
+			_pausehold_demo = true
 		elif a == "--auto":
 			_auto = true
 		elif a == "--walk":
@@ -308,6 +313,8 @@ func _ready() -> void:
 		_selfcheck_lifecycle()
 	if _pause_demo:
 		_run_pause_demo()
+	if _pausehold_demo:
+		_run_pausehold_demo()
 
 
 ## --pause：按一次暂停、停两秒、再继续。三件事一起验：
@@ -327,6 +334,32 @@ func _run_pause_demo() -> void:
 	print("[PAUSE_DEMO] 继续后 elapsed=", snappedf(_elapsed, 0.01),
 		" paused=", get_tree().paused, " -> ",
 		"PASS" if not get_tree().paused and _elapsed > t1 else "FAIL")
+
+
+## --pausehold：真机上最烦的一种"回来人自己跑了"。
+## 手指压着摇杆时切后台，系统不保证补发 touch-up，摇杆就停在最后一个方向；
+## 回前台一解冻，主角自己往那个方向走，玩家什么都没按。
+## 这里直接打 hud 的输入入口造出"拖动中"的状态，再挂起/恢复，检查手指状态有没有清干净。
+func _run_pausehold_demo() -> void:
+	await get_tree().create_timer(1.2, true, false, true).timeout
+	var home: Vector2 = hud._joy_home
+	hud._press(0, home)
+	hud._drag(0, home + Vector2(160.0, 0.0))
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	var j0 := _joy
+	var p0: Vector2 = hero.global_position
+	_set_bg_paused(true)                       # 切后台：手指没松
+	await get_tree().create_timer(0.8, true, false, true).timeout
+	_set_bg_paused(false)
+	await get_tree().create_timer(0.6, true, false, true).timeout
+	var j1 := _joy
+	var drift := hero.global_position.distance_to(p0)
+	var ok := j1.length() < 0.01 and hud._joy_index == -2
+	print("[PAUSEHOLD] 拖动时 joy=", snappedf(j0.length(), 0.01),
+		" → 恢复后 joy=", snappedf(j1.length(), 0.01),
+		" idx=", hud._joy_index, " drift=", snappedf(drift, 1), "px -> ",
+		"PASS" if ok else "FAIL")
 
 
 # ---------------------------------------------------------------- 存糖指向
@@ -1251,17 +1284,30 @@ func _selfcheck_lifecycle() -> void:
 
 
 ## 自测"结算淡出未结束就重开"这条时序：曾经导致新一局永久静音。
+## 注意先等底噪真的开播：12s 长音是首帧后异步合成的，合成期间 `start_bgm()`
+## 会直接返回（stream 还是占位），这时去量音量只会量到开场淡入的半路值，
+## 属于"测试测的是合成速度"，不是这条 bug。
 func _selfcheck_bgm_restart() -> void:
-	await get_tree().process_frame
+	var mus: AudioStreamPlayer = Sfx.get("_mus")
+	var waited := 0.0
+	while (mus == null or not mus.playing) and waited < 6.0:
+		await get_tree().create_timer(0.1, true, false, true).timeout
+		waited += 0.1
+	if mus == null or not mus.playing:
+		print("[BGM_RESTART_CHECK] playing=false -> FAIL (底噪 6s 内没起来)")
+		return
 	Sfx.stop_bgm(0.5)
 	await get_tree().create_timer(0.1, true, false, true).timeout
 	Sfx.start_bgm()
-	await get_tree().create_timer(1.4, true, false, true).timeout
-	var mus: AudioStreamPlayer = Sfx.get("_mus")
-	var ok := mus != null and mus.playing and mus.volume_db > -40.0
-	print("[BGM_RESTART_CHECK] playing=", mus.playing if mus else "null",
-		" vol=", snappedf(mus.volume_db, 1) if mus else "n/a",
-		" -> ", "PASS" if ok else "FAIL")
+	# 淡入是 1.5s；轮询到"真的 audible"为止，别卡一个固定时刻——
+	# 帧率一抖，固定 1.4s 就会在 -40dB 的线上来回跳，测出假失败。
+	var t := 0.0
+	while mus.volume_db <= -40.0 and t < 2.5:
+		await get_tree().create_timer(0.1, true, false, true).timeout
+		t += 0.1
+	var ok := mus.playing and mus.volume_db > -40.0
+	print("[BGM_RESTART_CHECK] playing=", mus.playing,
+		" vol=", snappedf(mus.volume_db, 1), " -> ", "PASS" if ok else "FAIL")
 
 
 func _set_bg_paused(v: bool) -> void:
@@ -1292,6 +1338,10 @@ func _apply_pause() -> void:
 	var p := _bg_suspended or _user_paused
 	get_tree().paused = p
 	Sfx.set_bg_paused(p)
+	if p and hud != null:
+		# 冻住的瞬间就把手指状态清掉：切后台时系统不一定补 touch-up，
+		# 留着摇杆方向，回来解冻后角色会自己一直走。
+		hud.release_all_touches()
 	if not p:
 		# 解冻标记：下一帧丢弃冻结期间攒下的大 delta，
 		# 否则一次 _process 就把几秒的伤害/刷怪/计时全结算掉。
@@ -1613,6 +1663,10 @@ func _finish(win: bool) -> void:
 	if _result != 0:
 		return
 	_result = 1 if win else 2
+	# 终局这一下还在慢动作里停 1.6s：手指可能正推着摇杆/按着技能，
+	# 不收掉的话收尾画面会留着一个"卡住的摇杆头"，读起来像输入失灵。
+	if hud != null:
+		hud.release_all_touches()
 	var stats := result_stats()
 	# 机器人跑平衡测试时默认不写存档，否则几百局会把玩家的真实战绩冲掉。
 	# 要验证留存本身时加 --record，让机器人局也落盘。

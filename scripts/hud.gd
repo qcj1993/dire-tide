@@ -424,6 +424,24 @@ func set_gear(owned: Array, stats: Dictionary) -> void:
 	_shop_layer.queue_redraw()
 
 
+## 暂停 / 切后台时把"手指状态"全部清掉。
+## 系统切后台不保证补发 touch-up：手指压在摇杆上切出去再回来，
+## 摇杆会停在最后一个方向，一解冻主角就自己走 —— 玩家什么都没按。
+func release_all_touches() -> void:
+	var had_joy := _joy_index != -2
+	_joy_index = -2
+	_joy_center = _joy_home
+	_joy_vec = Vector2.ZERO
+	_btn_touch.clear()
+	_btn_down.clear()
+	if had_joy:
+		move_dir.emit(Vector2.ZERO)
+	if _joy_layer != null:
+		_joy_layer.queue_redraw()
+	if _btn_layer != null:
+		_btn_layer.queue_redraw()
+
+
 func open_shop(v: bool) -> void:
 	_shop_open = v
 	# 开店时把操作层压暗：既让出视觉焦点，也告诉玩家"现在打不了"
@@ -477,6 +495,11 @@ func show_result(win: bool, stats: Dictionary) -> void:
 	_res_stats = stats
 	_res_t = 0.0
 	open_shop(false)
+	# 新手提示只在"还在打"的时候有意义。结算卡出来时底下还挂着
+	# "拖动左半屏移动"这类话，读起来像没结束，也抢结算卡的注意力。
+	_hint_txt = ""
+	_hint_dur = 0.0
+	_hint_layer.queue_redraw()
 	_result_layer.queue_redraw()
 	var t := create_tween()
 	t.tween_method(func(v: float) -> void:
