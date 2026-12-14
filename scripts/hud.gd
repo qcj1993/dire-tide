@@ -98,6 +98,11 @@ var _hint_dur := 0.0
 
 const C_PANEL := Color(0.075, 0.065, 0.052, 0.74)
 const C_EDGE := Color(0.85, 0.68, 0.36, 0.92)
+
+## 右上角设置键的最小热区半径（按短边比例）。
+## 0.059 × 720 = 42.5u；最矮的常见 iPhone（SE 横屏 375pt 高）折算 44.3pt，
+## iPhone 15（393pt）是 46.4pt。44pt 是 iOS 的最小可点尺寸，取最保守的那台。
+const SETTINGS_HIT_R := 0.059
 const C_EDGE_DIM := Color(0.55, 0.44, 0.24, 0.70)
 const C_HP := Color(0.80, 0.17, 0.14, 1.0)
 const C_HP_HI := Color(1.0, 0.36, 0.24, 1.0)
@@ -234,15 +239,18 @@ func _layout() -> void:
 
 func _layout_shop() -> void:
 	var m := _ui_scale()
-	_shop_btn_r = maxf(m * 0.037, 21.0)
+	_shop_btn_r = maxf(m * 0.0385, 22.0)
 	# 右上角，Boss 血条下方。Boss 条只占顶部中间 520px，和它不打架。
 	_shop_btn_c = Vector2(_w - _pad_r - _shop_btn_r - 16.0, _pad_t + _shop_btn_r + 44.0)
 	# 静音键挂在糖罐左边，比它小一圈：它是"设置"，不该和主操作抢同等视觉重量
-	_mute_btn_r = _shop_btn_r * 0.76
-	_mute_btn_c = Vector2(_shop_btn_c.x - _shop_btn_r - _mute_btn_r - 9.0, _shop_btn_c.y)
+	_mute_btn_r = _shop_btn_r * 0.80
+	# 间距从 9 提到 13：热区放大到 44pt 后，挨太近会让"最近中心"的边界挤在
+	# 两个图标之间，手指落在正中时谁都不像。留一点空，归属就干净。
+	var sep := 13.0
+	_mute_btn_c = Vector2(_shop_btn_c.x - _shop_btn_r - _mute_btn_r - sep, _shop_btn_c.y)
 	# 暂停键再往左一格，和静音同尺寸。三个设置类按钮排成一行，都不碰操作区。
 	_pause_btn_r = _mute_btn_r
-	_pause_btn_c = Vector2(_mute_btn_c.x - _mute_btn_r - _pause_btn_r - 9.0, _shop_btn_c.y)
+	_pause_btn_c = Vector2(_mute_btn_c.x - _mute_btn_r - _pause_btn_r - sep, _shop_btn_c.y)
 
 	# 面板必须止步于技能键上方：右下三个技能键是常驻操作区，
 	# 商店把它们盖住的话，玩家每次买东西都得先关面板才能打，手感直接断掉。
@@ -295,6 +303,38 @@ func _input(event: InputEvent) -> void:
 		_drag(-1, event.position)
 
 
+## 右上角三个"设置"键的命中仲裁（暂停 / 静音 / 糖铺）。
+##
+## 画出来的圆在 iPhone 横屏上只有 22~30pt 直径。按"视觉半径 ×1.35"收指，
+## 实际可点直径约 30pt，远低于 44pt 的最小可点尺寸——玩家会连点三次才静音成功。
+## 但热区放大后三个热区必然互相重叠，继续"先判暂停、再判静音、最后糖铺"
+## 就会出现"点静音却暂停"。所以重叠处按**最近中心**归属（Voronoi）：
+## 谁离手指近就打谁，和人的直觉一致。
+## 44pt 换算成逻辑单位后的热区半径。短边越小的机器，换算值越大；
+## 按最保守的 iPhone SE（375pt 高）取，大屏只会更宽松。
+func settings_hit_floor() -> float:
+	return _ui_scale() * SETTINGS_HIT_R
+
+
+func settings_hit(pos: Vector2) -> String:
+	var floor_r := settings_hit_floor()
+	var best := ""
+	var best_k := INF
+	var cand := [
+		["pause", _pause_btn_c, _pause_btn_r],
+		["mute", _mute_btn_c, _mute_btn_r],
+		["shop", _shop_btn_c, _shop_btn_r],
+	]
+	for it: Array in cand:
+		var c: Vector2 = it[1]
+		var hr := maxf(float(it[2]) * 1.4, floor_r)
+		var d := pos.distance_to(c)
+		if d <= hr and d / hr < best_k:
+			best_k = d / hr
+			best = String(it[0])
+	return best
+
+
 func _press(idx: int, pos: Vector2) -> void:
 	# 暂停遮罩开着时，整屏只认"继续"。这一条必须在最前面：
 	# 遮罩下面就是技能键和摇杆，漏一个过去就是"暂停了还在放大招"。
@@ -308,18 +348,20 @@ func _press(idx: int, pos: Vector2) -> void:
 			_restart()
 		return
 	# 暂停键排在所有操作之前：它和摇杆/技能键都不重叠，任何时候都能按到。
-	if pos.distance_to(_pause_btn_c) <= _pause_btn_r * 1.35:
+	# 三个设置键的命中用最近中心仲裁，见 settings_hit()。
+	var hit := settings_hit(pos)
+	if hit == "pause":
 		pause_pressed.emit()
 		return
 	# 静音键永远最优先：它在最右上角，和任何操作区都不重叠，
 	# 必须保证"任何时候一按就能静音"——包括商店开着的时候。
-	if pos.distance_to(_mute_btn_c) <= _mute_btn_r * 1.35:
+	if hit == "mute":
 		_muted = not _muted
 		Sfx.set_muted(_muted)
 		_shop_layer.queue_redraw()
 		return
 	# 糖铺按钮永远优先：它在右上角，和摇杆、技能键都不重叠
-	if pos.distance_to(_shop_btn_c) <= _shop_btn_r * 1.30:
+	if hit == "shop":
 		open_shop(not _shop_open)
 		return
 	# 商店打开时接管整个屏幕。

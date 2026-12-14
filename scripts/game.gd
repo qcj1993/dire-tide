@@ -101,6 +101,7 @@ var _resume_guard := false        # 回前台第一帧丢弃后台累积的大 d
 var _lifecycle_check := false     # --lifecyclecheck：自测后台暂停 + 静音持久化
 var _pause_demo := false          # --pause：自动按一次暂停再继续，验遮罩与"时间真的冻住"
 var _pausehold_demo := false      # --pausehold：手指压着摇杆时切后台，回来不能自己跑
+var _hitprobe_demo := false       # --hitprobe：量右上角设置键的触摸热区
 
 # ---- 通关机器人（--bot，只用于端到端验收）----
 # 它会自己打怪、攒糖、回罐存糖、够了就买装备。
@@ -147,6 +148,10 @@ func _ready() -> void:
 			# 验收用：手指压着摇杆时切后台（系统不补 touch-up），回来角色不能自己走
 			_demo_run = true
 			_pausehold_demo = true
+		elif a == "--hitprobe":
+			# 验收用：量暂停/静音/糖铺三键的热区覆盖，并对比旧规则
+			_demo_run = true
+			_hitprobe_demo = true
 		elif a == "--auto":
 			_auto = true
 		elif a == "--walk":
@@ -315,6 +320,8 @@ func _ready() -> void:
 		_run_pause_demo()
 	if _pausehold_demo:
 		_run_pausehold_demo()
+	if _hitprobe_demo:
+		_run_hitprobe_demo()
 
 
 ## --pause：按一次暂停、停两秒、再继续。三件事一起验：
@@ -360,6 +367,99 @@ func _run_pausehold_demo() -> void:
 		" → 恢复后 joy=", snappedf(j1.length(), 0.01),
 		" idx=", hud._joy_index, " drift=", snappedf(drift, 1), "px -> ",
 		"PASS" if ok else "FAIL")
+
+
+## --hitprobe：右上角三个设置键（暂停/静音/糖铺）到底有多好点。
+## 三件事：图标范围内必须命中自己；44pt 热区环上不能有"死区"；热区外不能还是自己。
+## 同时用旧规则（圆×1.35，且先到先得）跑同一组采样，把"改前差多少"量出来。
+func _run_hitprobe_demo() -> void:
+	await get_tree().create_timer(0.6, true, false, true).timeout
+	# 按最保守的 iPhone SE 横屏算：屏高 375pt / 逻辑高 720 → 1u≈0.521pt
+	var to_pt := 375.0 / 720.0
+	var floor_r: float = hud.settings_hit_floor()
+	print("[HITPROBE] 1u≈", snappedf(to_pt, 0.001), "pt（iPhoneSE 横屏，最保守）；44pt 目标 d=",
+		snappedf(44.0 / to_pt, 1), "u")
+	var ok := true
+	var new_cov := 0
+	var old_cov := 0
+	var specs := [
+		["pause", hud._pause_btn_c, hud._pause_btn_r],
+		["mute", hud._mute_btn_c, hud._mute_btn_r],
+		["shop", hud._shop_btn_c, hud._shop_btn_r],
+	]
+	for sp: Array in specs:
+		var name := String(sp[0])
+		var c: Vector2 = sp[1]
+		var r: float = sp[2]
+		var hr := maxf(r * 1.4, floor_r)
+		var old_r := r * 1.35
+		print("[HITPROBE] %-5s 视觉 d=%.1fu (%.1fpt)  旧热区 d=%.1fu (%.1fpt)  新热区 d=%.1fu (%.1fpt)" % [
+			name, r * 2.0, r * 2.0 * to_pt, old_r * 2.0, old_r * 2.0 * to_pt, hr * 2.0, hr * 2.0 * to_pt])
+		for k in 8:
+			var dir := Vector2(cos(TAU * float(k) / 8.0), sin(TAU * float(k) / 8.0))
+			# 图标内部：必须是自己
+			var inner: String = hud.settings_hit(c + dir * (r * 0.90))
+			if inner != name:
+				ok = false
+				print("  ! 图标内串键 k=", k, " -> ", inner)
+			# 44pt 环：必须有着落；顺带统计旧规则覆盖
+			var p_ring: Vector2 = c + dir * (hr * 0.97)
+			if hud.settings_hit(p_ring) != "":
+				new_cov += 1
+			if _old_hit(p_ring) != "":
+				old_cov += 1
+			# 热区外 1.2 倍：不能再命中自己
+			var out: String = hud.settings_hit(c + dir * (hr * 1.20))
+			if out == name:
+				ok = false
+				print("  ! 热区外仍命中自己 k=", k)
+	print("[HITPROBE] 44pt 环覆盖 旧=", old_cov, "/24  新=", new_cov, "/24",
+		" ; 全部断言 -> ", "PASS" if ok and new_cov == 24 else "FAIL")
+
+	# 端到端：环上按暂停 → 冻住；点任意处 → 解冻
+	var pause_p: Vector2 = hud._pause_btn_c + Vector2(-hud.settings_hit_floor() * 0.9, 0.0)
+	hud._press(0, pause_p)
+	await get_tree().create_timer(0.12, true, false, true).timeout
+	var paused_ok: bool = get_tree().paused
+	hud._press(0, Vector2(hud._w * 0.5, hud._h * 0.5))
+	await get_tree().create_timer(0.12, true, false, true).timeout
+	var resumed_ok: bool = not get_tree().paused
+	print("[HITPROBE] 环上按暂停 paused=", paused_ok, " resume=", resumed_ok, " ",
+		"PASS" if paused_ok and resumed_ok else "FAIL")
+
+	# 端到端：环上按静音/糖铺，必须真的触发（不只是命中函数算对）
+	var had_cfg := FileAccess.file_exists("user://settings.cfg")
+	var was_muted: bool = Sfx.muted
+	hud._press(0, hud._mute_btn_c + Vector2(0.0, -hud.settings_hit_floor() * 0.9))
+	await get_tree().process_frame
+	var muted_ok: bool = Sfx.muted != was_muted
+	Sfx.set_muted(was_muted)
+	if not had_cfg:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path("user://settings.cfg"))
+	print("[HITPROBE] 环上按静音 muted ", was_muted, " -> ", not was_muted, " ",
+		"PASS" if muted_ok else "FAIL")
+	var shop_p: Vector2 = hud._shop_btn_c + Vector2(0.0, hud.settings_hit_floor() * 0.9)
+	hud._press(0, shop_p)
+	await get_tree().process_frame
+	var opened: bool = hud._shop_open
+	hud._press(0, shop_p)
+	await get_tree().process_frame
+	var closed: bool = not hud._shop_open
+	print("[HITPROBE] 环上按糖铺 open=", opened, " close=", closed, " ",
+		"PASS" if opened and closed else "FAIL")
+	if not (muted_ok and opened and closed):
+		print("[HITPROBE] E2E -> FAIL")
+
+
+## 旧的热区规则，只给 --hitprobe 做对照：圆×1.35、暂停→静音→糖铺先到先得。
+func _old_hit(pos: Vector2) -> String:
+	if pos.distance_to(hud._pause_btn_c) <= hud._pause_btn_r * 1.35:
+		return "pause"
+	if pos.distance_to(hud._mute_btn_c) <= hud._mute_btn_r * 1.35:
+		return "mute"
+	if pos.distance_to(hud._shop_btn_c) <= hud._shop_btn_r * 1.30:
+		return "shop"
+	return ""
 
 
 # ---------------------------------------------------------------- 存糖指向
