@@ -16,6 +16,33 @@ var _color := Color(1.0, 0.88, 0.62)
 var _label := ""              # 非空时显示文字而非数字（连携提示用）
 var _life := LIFE
 
+## 最近 0.3 秒内落过字的位置。AOE 一次打中 6 个怪时，6 个数字会精确叠在
+## 同一像素上变成一团黄斑——读不出数值，也看不出打了几次。
+## 这里做"落点排队"：和前一秒内的字挤在一起就沿黄金角挪开一点。
+static var _recent: Array = []
+const _CLASH_R := 40.0
+const _CLASH_T := 300
+
+
+static func _spawn_pos(pos: Vector2) -> Vector2:
+	var now := Time.get_ticks_msec()
+	var clash := 0
+	var keep: Array = []
+	for r: Dictionary in _recent:
+		if now - int(r["t"]) > _CLASH_T:
+			continue
+		keep.append(r)
+		if pos.distance_to(r["p"]) < _CLASH_R:
+			clash += 1
+	_recent = keep
+	if clash > 0:
+		# 黄金角：连续叠字会绕成扇形，不会全挤在同一条竖线上。
+		# 半径封顶 4 层——AOE 一次打 8 个怪时，字不能散到主角找不到自己。
+		var a := -PI * 0.5 + float(clash) * 2.399
+		pos += Vector2(cos(a), sin(a) * 0.55) * (16.0 + 6.0 * float(mini(clash, 4)))
+	_recent.append({"p": pos, "t": now})
+	return pos
+
 
 static func pop(parent: Node, pos: Vector2, amount: int, crit: bool = false,
 		tint: Color = Color(0, 0, 0, 0)) -> Node2D:
@@ -27,7 +54,7 @@ static func pop(parent: Node, pos: Vector2, amount: int, crit: bool = false,
 		n._color = tint
 	n.z_index = 120
 	parent.add_child(n)
-	n.global_position = pos
+	n.global_position = _spawn_pos(pos)
 	return n
 
 
@@ -40,7 +67,7 @@ static func label(parent: Node, pos: Vector2, text: String, tint: Color) -> Node
 	n._drift = randf_range(-6.0, 6.0)
 	n.z_index = 121
 	parent.add_child(n)
-	n.global_position = pos
+	n.global_position = _spawn_pos(pos)
 	return n
 
 

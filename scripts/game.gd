@@ -81,6 +81,8 @@ var _elite_demo := false
 var _spit_demo := false
 var _combo_demo := false          # 连携验收：定时放 nova→stone，展示挂霜与脆裂
 var _combo_t := 0.0
+var _shield_demo := false         # --shield：定时起盾，专查球壳有没有糊住主角
+var _shield_t0 := 0.0
 var _restart_demo := -1.0
 
 # ---- 新手引导 ----
@@ -195,6 +197,10 @@ func _ready() -> void:
 			# 分别截"糖霜挂上"和"焦糖脆裂"两个瞬间
 			_demo_run = true
 			_combo_demo = true
+		elif a == "--shield":
+			# 验收用：定时起盾，专门看球壳有没有把主角整个糊成一颗亮球
+			_demo_run = true
+			_shield_demo = true
 		elif a == "--elite":
 			# 验收用：在主角旁边固定放两只精英兵 + 两只小兵，
 			# 用来确认"紫调 + 放大"这套区分在真实场景里真的看得出来
@@ -1339,6 +1345,14 @@ func _process(delta: float) -> void:
 		if _restart_demo <= 0.0 and hud != null:
 			print("[RESTART] 场景重开，time_scale 复位前=", Engine.time_scale)
 			hud._restart()
+
+	if _shield_demo:
+		_shield_t0 += delta
+		# 1.0s 起盾：0.18s 前摇之后球壳才成型，1.3s 左右是最"满"的一帧
+		if _shield_t0 >= 1.0 and _shield_t0 - delta < 1.0:
+			_cd["shield"] = 0.0
+			_cast_skill("shield")
+			print("[SHIELDDEMO] 起盾")
 
 	if _combo_demo:
 		_combo_t += delta

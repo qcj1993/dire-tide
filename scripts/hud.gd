@@ -189,6 +189,13 @@ func _add_layer() -> Control:
 	return c
 
 
+## UI 基准尺寸（近似"短边"）。摇杆/技能键的直径都按它算。
+## 纯 min(w,h) 在 4:3 平板上会让操作区占到 1/3 屏宽，所以用
+## "16:9 时的短边" 作为上限：宽屏不受影响，竖长屏被收回来。
+func _ui_scale() -> float:
+	return minf(minf(_w, _h), _w * 0.5625 * 1.12)
+
+
 func _layout() -> void:
 	var vp := get_viewport()
 	if vp != null:
@@ -196,7 +203,7 @@ func _layout() -> void:
 		if sz.x > 1.0 and sz.y > 1.0:
 			_w = sz.x
 			_h = sz.y
-	var m := minf(_w, _h)
+	var m := _ui_scale()
 
 	_read_safe_area()
 	_joy_base_r = m * 0.128
@@ -226,7 +233,7 @@ func _layout() -> void:
 
 
 func _layout_shop() -> void:
-	var m := minf(_w, _h)
+	var m := _ui_scale()
 	_shop_btn_r = maxf(m * 0.037, 21.0)
 	# 右上角，Boss 血条下方。Boss 条只占顶部中间 520px，和它不打架。
 	_shop_btn_c = Vector2(_w - _pad_r - _shop_btn_r - 16.0, _pad_t + _shop_btn_r + 44.0)

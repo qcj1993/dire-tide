@@ -23,7 +23,11 @@ const DOT_PX := 96.0
 const RING_PX := 128.0
 const RING_AT := 0.78
 const SQ := 0.55          # 贴地压扁系数
-const Z := 62
+## 两层 z：贴地的东西必须画在人**下面**，否则扩散的亮环会从主角身上碾过去。
+## 冲刺、冲击波、裂纹都是"躺在地上的"，玩家要能看见自己站在里面；
+## 只有擦出火花、核心闪光这类"迸出来的光"才该压在人上面。
+const Z_G := -6           # 贴地层：在单位(0)之下、地面装饰(-80 以下)之上
+const Z := 62             # 迸发层：火花/核心/闪白
 
 
 # ---------------------------------------------------------------- 纹理/材质
@@ -95,12 +99,12 @@ static func _glow(parent: Node, pos: Vector2, color: Color, size: float,
 
 
 static func _ring(parent: Node, pos: Vector2, color: Color, radius: float,
-		squash: float = SQ) -> Sprite2D:
+		squash: float = SQ, z: int = Z_G) -> Sprite2D:
 	var s := Sprite2D.new()
 	s.texture = _ring_tex()
 	s.material = _add_mat()
 	s.top_level = true
-	s.z_index = Z
+	s.z_index = z
 	var k := radius / (RING_PX * 0.5 * RING_AT)
 	s.scale = Vector2(k, k * squash)
 	s.modulate = color
@@ -316,7 +320,7 @@ static func _burst_shield(parent: Node, p: Vector2, color: Color) -> void:
 	var radii := [0.82, 0.92, 1.0]
 	var alphas := [0.26, 0.44, 0.92]
 	for i in range(3):
-		var sh := _ring(parent, c, glass, R * float(radii[i]), 1.0)
+		var sh := _ring(parent, c, glass, R * float(radii[i]), 1.0, Z)
 		var full := sh.scale
 		sh.scale = full * 0.55
 		sh.modulate.a = 0.0
@@ -459,7 +463,7 @@ static func _crack(parent: Node, from: Vector2, angle: float, length: float,
 	var wide := Line2D.new()
 	wide.material = _add_mat()
 	wide.top_level = true
-	wide.z_index = Z - 2
+	wide.z_index = Z_G
 	wide.width = 6.5
 	wide.joint_mode = Line2D.LINE_JOINT_ROUND
 	wide.gradient = g
@@ -471,7 +475,7 @@ static func _crack(parent: Node, from: Vector2, angle: float, length: float,
 	var core := Line2D.new()
 	core.material = _add_mat()
 	core.top_level = true
-	core.z_index = Z - 1
+	core.z_index = Z_G + 1
 	core.width = 1.7
 	core.joint_mode = Line2D.LINE_JOINT_ROUND
 	core.gradient = g

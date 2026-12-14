@@ -77,6 +77,7 @@ godot --path . -- --cap=2,8,20 --out=res://shots --tag=run
 --tier=4          把时钟拨到第 4 波
 --elite           在主角旁边固定放两只精英兵做对比
 --combo           定时放 nova→stone，验证挂霜与焦糖脆裂连携
+--shield          1.0s 后自动起盾，专查球壳有没有把主角糊成一颗亮球
 --spit            三只投手排一列，检查远程辨识度与弹道
 --die             1.2s 后打死主角，看倒地
 --win / --lose    直接走胜利 / 失败结算
