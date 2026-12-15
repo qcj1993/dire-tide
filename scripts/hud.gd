@@ -39,6 +39,18 @@ var _joy_center := Vector2.ZERO
 var _joy_vec := Vector2.ZERO
 var _btn_touch := {}             # 触控 index -> 按钮 idx
 var _btn_down := {}              # 按钮 idx -> true
+var _restarting := false         # 「再来一局」已经提交重开：同帧后续点击一律作废
+
+## 「再来一局」重开后的触控静默窗（跨场景 reload 共享）。
+## 快速双击结算按钮时，第二下会落进新场景——按钮左半正好在起杆区，
+## 不拦的话主角会自己走。重开前挂起，新 HUD _ready 时再起算。
+const RESTART_TOUCH_GUARD_MS := 300
+static var _restart_guard_until_ms := 0
+static var _restart_guard_pending := false
+## 设置类按钮（暂停/静音/糖铺）是按下即触发，卡顿时连点两下会把开关立刻翻回去：
+## 双击暂停键=刚暂停就恢复、双击静音=等于没点、双击糖铺=闪开又关。同键 260ms 内去抖。
+const SETTINGS_TAP_GUARD_MS := 260
+var _tap_ms := {"pause": -100000, "mute": -100000, "shop": -100000}
 
 # ---- 数值 ----
 var _hp := 1.0
@@ -123,6 +135,10 @@ const C_WARM := Color(1.0, 0.82, 0.48, 1.0)
 
 func _ready() -> void:
 	layer = 10
+	# 重开场景的话，静默窗从新局真正可见时才开始算（加载耗时不算在里面）
+	if Hud._restart_guard_pending:
+		Hud._restart_guard_pending = false
+		Hud._restart_guard_until_ms = Time.get_ticks_msec() + RESTART_TOUCH_GUARD_MS
 	# 暂停时整棵树是冻住的，HUD 必须自己还能收到触摸，否则"继续"按不动。
 	# 手动暂停键就是靠这一行才成立的。
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -212,11 +228,21 @@ func _ui_scale() -> float:
 
 func _layout() -> void:
 	var vp := get_viewport()
+	var sz := Vector2(_w, _h)
 	if vp != null:
-		var sz := vp.get_visible_rect().size
-		if sz.x > 1.0 and sz.y > 1.0:
-			_w = sz.x
-			_h = sz.y
+		var vs := vp.get_visible_rect().size
+		if vs.x > 1.0 and vs.y > 1.0:
+			sz = vs
+	_layout_size(sz)
+
+
+## 按给定逻辑视口尺寸重排（_layout 读 viewport 后调它；--touchprobe 也直接调它
+## 来模拟横竖屏旋转，不用真去改窗口分辨率）。
+func _layout_size(sz: Vector2) -> void:
+	var changed := not is_equal_approx(sz.x, _w) or not is_equal_approx(sz.y, _h)
+	if sz.x > 1.0 and sz.y > 1.0:
+		_w = sz.x
+		_h = sz.y
 	var m := _ui_scale()
 
 	_read_safe_area()
@@ -241,6 +267,11 @@ func _layout() -> void:
 	_layout_shop()
 
 	if _joy_layer != null:
+		# 旋转/分屏/窗口尺寸变化会换坐标空间：iOS 此时不保证给每根手指补 touch-up，
+		# 手指状态若原样留下，换完方向角色会自己走、技能键卡在按下态。
+		# 放在布局算完之后清，release_all_touches 才能把底环归到新的 _joy_home。
+		if changed:
+			release_all_touches()
 		_joy_layer.queue_redraw()
 		_btn_layer.queue_redraw()
 		_shop_layer.queue_redraw()
@@ -363,10 +394,31 @@ func shop_hit(pos: Vector2) -> int:
 	return -1
 
 
+## 设置键同键去抖（见 SETTINGS_TAP_GUARD_MS）。返回 true = 这次按下是连续重复，吞掉。
+func _tap_blocked(action: String) -> bool:
+	var now := Time.get_ticks_msec()
+	if now - int(_tap_ms.get(action, -100000)) < SETTINGS_TAP_GUARD_MS:
+		return true
+	_tap_ms[action] = now
+	return false
+
+
 func _press(idx: int, pos: Vector2) -> void:
+	# 重开已提交（同帧的第二根手指 / 重复事件）：不能再走结算按钮，
+	# 也不能掉进普通操作逻辑。
+	if _restarting:
+		return
+	# 刚重开的新局静默窗：双击「再来一局」的第二下不能变成起杆/技能。
+	if Time.get_ticks_msec() < _restart_guard_until_ms:
+		return
 	# 暂停遮罩开着时，整屏只认"继续"。这一条必须在最前面：
 	# 遮罩下面就是技能键和摇杆，漏一个过去就是"暂停了还在放大招"。
 	if _paused_ui:
+		# 暂停键本身在 260ms 内的重复点击不当"继续"：双击暂停键不该刚停就弹回来。
+		# 点别的位置立刻恢复，不受影响。
+		if settings_hit(pos) == "pause" \
+				and Time.get_ticks_msec() - int(_tap_ms.get("pause", -100000)) < SETTINGS_TAP_GUARD_MS:
+			return
 		resume_pressed.emit()
 		return
 	# 结算卡开着就只认那一个按钮，其他一律吃掉。
@@ -379,17 +431,23 @@ func _press(idx: int, pos: Vector2) -> void:
 	# 三个设置键的命中用最近中心仲裁，见 settings_hit()。
 	var hit := settings_hit(pos)
 	if hit == "pause":
+		if _tap_blocked("pause"):
+			return
 		pause_pressed.emit()
 		return
 	# 静音键永远最优先：它在最右上角，和任何操作区都不重叠，
 	# 必须保证"任何时候一按就能静音"——包括商店开着的时候。
 	if hit == "mute":
+		if _tap_blocked("mute"):
+			return
 		_muted = not _muted
 		Sfx.set_muted(_muted)
 		_shop_layer.queue_redraw()
 		return
 	# 糖铺按钮永远优先：它在右上角，和摇杆、技能键都不重叠
 	if hit == "shop":
+		if _tap_blocked("shop"):
+			return
 		open_shop(not _shop_open)
 		return
 	# 商店打开时接管整个屏幕。
@@ -414,6 +472,11 @@ func _press(idx: int, pos: Vector2) -> void:
 		return
 	for i in _btn_centers.size():
 		if pos.distance_to(_btn_centers[i]) <= _btn_radii[i] * 1.18:
+			# 同一个按钮已经被另一根手指按着：忽略，不重复触发技能，
+			# 也不登记第二根手指——不然先松其中一根就把按下态弹起，
+			# 另一根还压着但按钮已经"抬起"了。
+			if _btn_down.get(i, false):
+				return
 			_btn_touch[idx] = i
 			_btn_down[i] = true
 			skill_pressed.emit(i)
@@ -580,6 +643,12 @@ func show_result(win: bool, stats: Dictionary) -> void:
 
 
 func _restart() -> void:
+	# 同帧双击/多指同时按「再来一局」只提交一次：reload 是延迟到帧末的，
+	# 第二次调用会重复请求重开（还没换场景）。
+	if _restarting:
+		return
+	_restarting = true
+	Hud._restart_guard_pending = true
 	# 重开前必须把时间倍率拉回来：结算时的 0.35 倍慢动作如果漏了，
 	# 下一局会一直像在糖浆里走路，而且没人会觉得是 bug、只会觉得"卡"
 	Engine.time_scale = 1.0

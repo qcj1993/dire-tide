@@ -103,6 +103,7 @@ var _pause_demo := false          # --pause：自动按一次暂停再继续，�
 var _pausehold_demo := false      # --pausehold：手指压着摇杆时切后台，回来不能自己跑
 var _hitprobe_demo := false       # --hitprobe：量右上角设置键的触摸热区
 var _shopprobe_demo := false      # --shopprobe：量商店卡片尺寸与命中（两列三行重做版）
+var _touchprobe_demo := false     # --touchprobe：真机触屏边界（双指同键/旋转/双击重开）
 
 # ---- 通关机器人（--bot，只用于端到端验收）----
 # 它会自己打怪、攒糖、回罐存糖、够了就买装备。
@@ -157,6 +158,10 @@ func _ready() -> void:
 			# 验收用：量商店卡片高度/触控带是否到 44pt，核对四角与缝隙命中及真实购买
 			_demo_run = true
 			_shopprobe_demo = true
+		elif a == "--touchprobe":
+			# 验收用：双指同键去重 / 旋转时清手指状态 / 双击再来一局不重复重开、不误起杆
+			_demo_run = true
+			_touchprobe_demo = true
 		elif a == "--auto":
 			_auto = true
 		elif a == "--walk":
@@ -329,6 +334,8 @@ func _ready() -> void:
 		_run_hitprobe_demo()
 	if _shopprobe_demo:
 		_run_shopprobe_demo()
+	if _touchprobe_demo:
+		_run_touchprobe_demo()
 
 
 ## --pause：按一次暂停、停两秒、再继续。三件事一起验：
@@ -449,6 +456,8 @@ func _run_hitprobe_demo() -> void:
 	hud._press(0, shop_p)
 	await get_tree().process_frame
 	var opened: bool = hud._shop_open
+	# 设置键有 260ms 连点去抖：关店要等窗口过去，否则第二下会被当成双击吞掉
+	await get_tree().create_timer(0.30, true, false, true).timeout
 	hud._press(0, shop_p)
 	await get_tree().process_frame
 	var closed: bool = not hud._shop_open
@@ -589,6 +598,141 @@ func _run_shopprobe_demo() -> void:
 	print("[SHOPPROBE] 端到端 买6件(糖 ", candy0, "->", _candy, ") + 已购重点6次 错=",
 		e2e_bad, " -> ", "PASS" if e2e_bad == 0 else "FAIL")
 	print("[SHOPPROBE] 全部 -> ", "PASS" if ok else "FAIL")
+
+
+## --touchprobe：真机触屏边界三条。
+## A 同按钮双指：第二根手指不能重复触发技能，也不能抢走按下态（先松它会提前弹起）；
+## B 旋转/分屏：按住摇杆+技能键时坐标空间变了，回来不能自己走、按键不能卡住；
+## C 结算快速双击「再来一局」：同帧第二下不能重复重开；跨场景 reload 的第二下
+##   会落进新局，而结算按钮左半正好在起杆区，不拦会让主角自己走（phase 0→1 续跑）。
+func _run_touchprobe_demo() -> void:
+	if int(Engine.get_meta("tp_phase", 0)) == 1:
+		_touchprobe_after_restart()
+		return
+	await get_tree().create_timer(0.6, true, false, true).timeout
+	var ok := true
+
+	# ---- A 同按钮双指 ----
+	var hits := [0]
+	var on_skill := func(_i: int) -> void: hits[0] += 1
+	hud.skill_pressed.connect(on_skill)
+	var b0: Vector2 = hud._btn_centers[0]
+	hud._press(0, b0)
+	hud._press(1, b0 + Vector2(6.0, 3.0))
+	await get_tree().process_frame
+	var dup_ok: bool = hits[0] == 1
+	# 先抬第二根：第一根还压着，按下态不能弹起
+	hud._release(1)
+	var held_ok: bool = bool(hud._btn_down.get(0, false)) and hud._btn_touch.has(0) and not hud._btn_touch.has(1)
+	hud._release(0)
+	var clear_ok: bool = hud._btn_down.is_empty() and hud._btn_touch.is_empty()
+	hud.skill_pressed.disconnect(on_skill)
+	var a_ok := dup_ok and held_ok and clear_ok
+	print("[TOUCHPROBE] A 同键双指 触发=", hits[0], "(应 1) 抬第二根仍按住=", held_ok,
+		" 全抬清空=", clear_ok, " -> ", "PASS" if a_ok else "FAIL")
+	if not a_ok:
+		ok = false
+
+	# ---- B 旋转：按住摇杆 + 技能键时改变逻辑视口 ----
+	var w0: float = hud._w
+	var h0: float = hud._h
+	var home: Vector2 = hud._joy_home
+	hud._press(2, home)
+	hud._drag(2, home + Vector2(hud._joy_base_r * 0.8, 0.0))
+	hud._press(3, hud._btn_centers[1])
+	await get_tree().physics_frame
+	var j0 := _joy
+	hud._layout_size(Vector2(h0, w0))        # 模拟横→竖
+	await get_tree().process_frame
+	var j1 := _joy
+	var rot_ok: bool = j1.length() < 0.01 and hud._joy_index == -2 \
+		and hud._btn_touch.is_empty() and hud._btn_down.is_empty()
+	hud._release(2)
+	hud._release(3)
+	hud._layout_size(Vector2(w0, h0))        # 转回来
+	await get_tree().process_frame
+	var back_ok: bool = hud._joy_home.distance_to(home) < 0.01 \
+		and is_equal_approx(hud._w, w0) and is_equal_approx(hud._h, h0)
+	var b_ok := rot_ok and back_ok
+	print("[TOUCHPROBE] B 旋转 拖杆joy=", snappedf(j0.length(), 0.01), " → 旋转后 joy=",
+		snappedf(j1.length(), 0.01), " idx=", hud._joy_index, " 清触摸=", rot_ok,
+		" 转回还原=", back_ok, " -> ", "PASS" if b_ok else "FAIL")
+	if not b_ok:
+		ok = false
+
+	# ---- D 设置键连点去抖：按下即触发的三个开关，双击不能把自己翻回去 ----
+	var had_cfg := FileAccess.file_exists("user://settings.cfg")
+	var was_muted: bool = Sfx.muted
+	hud._press(4, hud._mute_btn_c)
+	hud._press(5, hud._mute_btn_c)
+	await get_tree().process_frame
+	var mute_ok: bool = Sfx.muted != was_muted
+	hud._muted = was_muted
+	Sfx.set_muted(was_muted)
+	hud._shop_layer.queue_redraw()
+	if not had_cfg:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path("user://settings.cfg"))
+	var shop0: bool = hud._shop_open
+	hud._press(6, hud._shop_btn_c)
+	hud._press(7, hud._shop_btn_c)
+	await get_tree().process_frame
+	var shop_ok: bool = hud._shop_open != shop0
+	if hud._shop_open:
+		hud.open_shop(false)
+	hud._press(8, hud._pause_btn_c)
+	hud._press(9, hud._pause_btn_c)
+	await get_tree().process_frame
+	var pause_stays: bool = get_tree().paused and hud._paused_ui
+	hud._press(10, Vector2(hud._w * 0.5, hud._h * 0.5))
+	await get_tree().process_frame
+	var resume_ok: bool = not get_tree().paused and not hud._paused_ui
+	var d_ok := mute_ok and shop_ok and pause_stays and resume_ok
+	print("[TOUCHPROBE] D 设置键双击 静音只翻一次=", mute_ok, " 糖铺只翻一次=", shop_ok,
+		" 双击暂停仍停=", pause_stays, " 点中间恢复=", resume_ok, " -> ", "PASS" if d_ok else "FAIL")
+	if not d_ok:
+		ok = false
+
+	# ---- C 双击「再来一局」：先走到结算卡按钮可点 ----
+	_finish(true)
+	await get_tree().create_timer(2.3, true, false, true).timeout
+	var btn := hud._result_btn_rect()
+	var click_p := Vector2(btn.position.x + 12.0, btn.get_center().y)
+	var ready_ok: bool = hud._result != 0 and hud._res_t > 0.99 and click_p.x <= hud._zone_w
+	Engine.set_meta("tp_btn", click_p)
+	Engine.set_meta("tp_ab_ok", ok and ready_ok)
+	Engine.set_meta("tp_phase", 1)
+	print("[TOUCHPROBE] C 结算就绪=", ready_ok, " 点击点x=", snappedf(click_p.x, 1),
+		"/起杆区右界=", snappedf(hud._zone_w, 1), " A/B -> ", "PASS" if ok else "FAIL")
+	hud._press(0, click_p)
+	# 同帧第二根手指：_restarting 锁应吞掉，不能再次请求 reload
+	hud._press(1, click_p)
+
+
+## 重开后的新场景续跑 C：新局刚出来就按按钮原位置，必须被静默窗吞掉；
+## 窗过期后同一个点应正常起杆（证明不是永久禁触控）。
+func _touchprobe_after_restart() -> void:
+	var ab_ok := bool(Engine.get_meta("tp_ab_ok", false))
+	var p: Vector2 = Engine.get_meta("tp_btn", Vector2.ZERO)
+	# 新场景一就绪立刻按（不等待）：此时一定还在 300ms 静默窗内，不能起杆
+	hud._press(0, p)
+	await get_tree().process_frame
+	var blocked_ok: bool = hud._joy_index == -2 and hud._btn_touch.is_empty() 		and hud._btn_down.is_empty() and not hud._shop_open and hud._result == 0
+	print("[TOUCHPROBE] C 重开后立刻第二下 joy_index=", hud._joy_index,
+		" 被吞=", blocked_ok, " -> ", "PASS" if blocked_ok else "FAIL")
+	# 逐帧等到静默窗真正过期（+40ms 余量）。不用 create_timer：
+	# 刚 reload 完的场景首帧可能卡 100ms+，定时器与真实时钟会错位，测试本身会飘。
+	var deadline := Hud._restart_guard_until_ms + 40
+	while Time.get_ticks_msec() < deadline:
+		await get_tree().process_frame
+	hud._press(0, p)
+	await get_tree().process_frame
+	var live_ok: bool = hud._joy_index == 0
+	hud._release(0)
+	var state_ok: bool = hud._joy_index == -2
+	Engine.set_meta("tp_phase", 2)
+	print("[TOUCHPROBE] C 静默窗后同点起杆 idx=0=", live_ok, " 抬杆清空=", state_ok)
+	print("[TOUCHPROBE] 全部 -> ",
+		"PASS" if ab_ok and blocked_ok and live_ok and state_ok else "FAIL")
 
 
 ## 旧的热区规则，只给 --hitprobe 做对照：圆×1.35、暂停→静音→糖铺先到先得。
