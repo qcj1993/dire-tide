@@ -103,6 +103,15 @@ const C_EDGE := Color(0.85, 0.68, 0.36, 0.92)
 ## 0.059 × 720 = 42.5u；最矮的常见 iPhone（SE 横屏 375pt 高）折算 44.3pt，
 ## iPhone 15（393pt）是 46.4pt。44pt 是 iOS 的最小可点尺寸，取最保守的那台。
 const SETTINGS_HIT_R := 0.059
+
+## 糖铺卡片：两列 × 三行（6 件装备正好铺满）。
+## 单列 6 行时在 iPhone SE 横屏上一张卡只有 43u≈22pt 高、中心距 48u≈25pt，
+## 相邻两件挨得太近，手指一歪就点错下一件——买错装备是直接丢糖。
+## 两列后每张卡 86u≈44.8pt 高、整条触控带 96u≈50pt，到 iOS 44pt 下限。
+const SHOP_COLS := 2
+const SHOP_CARD_H := 86.0
+const SHOP_GAP := 10.0
+const SHOP_PANEL_MAX_W := 470.0
 const C_EDGE_DIM := Color(0.55, 0.44, 0.24, 0.70)
 const C_HP := Color(0.80, 0.17, 0.14, 1.0)
 const C_HP_HI := Color(1.0, 0.36, 0.24, 1.0)
@@ -254,12 +263,13 @@ func _layout_shop() -> void:
 
 	# 面板必须止步于技能键上方：右下三个技能键是常驻操作区，
 	# 商店把它们盖住的话，玩家每次买东西都得先关面板才能打，手感直接断掉。
-	var pw := minf(_w * 0.285, 296.0)
+	# 两列布局比单列矮一截（356u vs 366u），面板底自然落在技能键热区上方；
+	# 窗口极矮时仍由下面的 max_bottom 兜底。
+	var pw := minf(_w * 0.42, SHOP_PANEL_MAX_W)
 	var px := _w - _pad_r - 12.0 - pw
-	var row_h := 43.0
-	var gap := 5.0
+	var rows := int(ceil(float(Items.ORDER.size()) / float(SHOP_COLS)))
 	var head_h := 20.0 + 8.0 + 30.0 + 10.0
-	var ph := head_h + float(Items.ORDER.size()) * (row_h + gap) + 10.0
+	var ph := head_h + float(rows) * SHOP_CARD_H + float(rows - 1) * SHOP_GAP + 10.0
 
 	var py := _shop_btn_c.y + _shop_btn_r + 8.0
 	var max_bottom := _h - _pad_b - 10.0
@@ -270,18 +280,23 @@ func _layout_shop() -> void:
 
 	# 已购格：一排 6 个
 	_slot_rects.clear()
-	var sw := 28.0
+	var sw := 30.0
 	var sx := px + 12.0
 	var sy := _shop_title_y + 10.0
 	for i in Items.MAX_SLOTS:
-		_slot_rects.append(Rect2(sx + float(i) * (sw + 4.0), sy, sw, sw))
+		_slot_rects.append(Rect2(sx + float(i) * (sw + 5.0), sy, sw, sw))
 
-	# 六张卡片
+	# 六张卡片：按行铺，先左后右，_shop_cards[i] 仍对应 Items.ORDER[i]
 	_shop_cards.clear()
 	var cy := sy + sw + 10.0
-	var cw := pw - 24.0
+	var cw := (pw - 24.0 - float(SHOP_COLS - 1) * SHOP_GAP) / float(SHOP_COLS)
 	for i in Items.ORDER.size():
-		_shop_cards.append(Rect2(px + 12.0, cy + float(i) * (row_h + gap), cw, row_h))
+		var col := i % SHOP_COLS
+		var row := int(i / SHOP_COLS)
+		_shop_cards.append(Rect2(
+			px + 12.0 + float(col) * (cw + SHOP_GAP),
+			cy + float(row) * (SHOP_CARD_H + SHOP_GAP),
+			cw, SHOP_CARD_H))
 
 
 # ---------------------------------------------------------------- 输入分发
@@ -335,6 +350,19 @@ func settings_hit(pos: Vector2) -> String:
 	return best
 
 
+## 商店卡片命中（返回 Items.ORDER 下标，-1 表示没点中）。
+## 每张卡把外侧间距对半分给相邻两张：卡片之间那 10u 的缝也是可点的，
+## 不会"按在缝里没反应"；分界正好落在两张卡中线，点错也是离得近的那张。
+func shop_hit(pos: Vector2) -> int:
+	if not _shop_panel.has_point(pos):
+		return -1
+	for k in _shop_cards.size():
+		var rc: Rect2 = _shop_cards[k]
+		if rc.grow(SHOP_GAP * 0.5).has_point(pos):
+			return k
+	return -1
+
+
 func _press(idx: int, pos: Vector2) -> void:
 	# 暂停遮罩开着时，整屏只认"继续"。这一条必须在最前面：
 	# 遮罩下面就是技能键和摇杆，漏一个过去就是"暂停了还在放大招"。
@@ -369,11 +397,12 @@ func _press(idx: int, pos: Vector2) -> void:
 	# 开店期间摇杆和技能一律不响应，关掉立刻恢复。
 	# 这比"半遮半掩"好 —— 后者点卡片时会顺手把大招放出去，是手游最恶心的 bug。
 	if _shop_open:
-		if _shop_panel.has_point(pos):
-			for k in _shop_cards.size():
-				if _shop_cards[k].has_point(pos):
-					item_buy.emit(String(Items.ORDER[k]))
-					break
+		var k := shop_hit(pos)
+		if k >= 0:
+			var id := String(Items.ORDER[k])
+			# 已购卡片不再发购买信号：手滑或双击点已买过的装备，不能有任何副作用
+			if not _gear.has(id):
+				item_buy.emit(id)
 			_shop_layer.queue_redraw()
 		return
 	# 左手区：底环跟手（手游手感的关键，不能钉死在左下角）
@@ -1057,32 +1086,36 @@ func _draw_shop() -> void:
 
 		_shop_layer.draw_rect(rc, Color(0.095, 0.082, 0.062, 0.88 if afford else 0.64))
 		_shop_layer.draw_rect(rc, Color(col.r, col.g, col.b, 0.40 * dim), false, 1.2)
+		# 卡片内顶边一道淡高光：两列后每张卡都够大，没这道线会像一块平贴图
+		_shop_layer.draw_rect(Rect2(rc.position.x + 1.0, rc.position.y + 1.0, rc.size.x - 2.0, 1.5),
+			Color(C_WARM.r, C_WARM.g, C_WARM.b, 0.10 * dim))
 
-		var ic := Vector2(rc.position.x + 21.0, rc.position.y + rc.size.y * 0.5)
-		_shop_layer.draw_circle(ic, 16.0, Color(0.030, 0.027, 0.021, 0.92))
-		_shop_layer.draw_arc(ic, 16.0, 0.0, TAU, 26, Color(col.r, col.g, col.b, 0.52 * dim), 1.2, true)
-		Items.draw_icon(_shop_layer, ic, 15.0, id, dim)
+		var mid_y := rc.position.y + rc.size.y * 0.5
+		var ic := Vector2(rc.position.x + 31.0, mid_y)
+		_shop_layer.draw_circle(ic, 20.0, Color(0.030, 0.027, 0.021, 0.92))
+		_shop_layer.draw_arc(ic, 20.0, 0.0, TAU, 28, Color(col.r, col.g, col.b, 0.52 * dim), 1.4, true)
+		Items.draw_icon(_shop_layer, ic, 18.0, id, dim)
 
-		var tx := rc.position.x + 42.0
-		_shop_layer.draw_string(f, Vector2(tx, rc.position.y + 18.0), String(it["name"]),
-			HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(C_TEXT.r, C_TEXT.g, C_TEXT.b, dim))
-		_shop_layer.draw_string(f, Vector2(tx, rc.position.y + 33.0), String(it["desc"]),
-			HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.72, 0.68, 0.58, dim))
+		var tx := rc.position.x + 58.0
+		_shop_layer.draw_string(f, Vector2(tx, rc.position.y + 36.0), String(it["name"]),
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(C_TEXT.r, C_TEXT.g, C_TEXT.b, dim))
+		_shop_layer.draw_string(f, Vector2(tx, rc.position.y + 59.0), String(it["desc"]),
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.72, 0.68, 0.58, dim))
 
 		if owned:
-			var ck := Vector2(rc.end.x - 16.0, rc.position.y + 12.0)
+			# 已购：右侧居中的勾，价格位置不再挤着勾
+			var ck := Vector2(rc.end.x - 24.0, mid_y)
 			_shop_layer.draw_polyline(PackedVector2Array([
-				ck + Vector2(-5.0, 0.0), ck + Vector2(-1.2, 4.0), ck + Vector2(5.4, -4.4),
-			]), Color(0.55, 1.0, 0.62, 0.92), 2.2, true)
+				ck + Vector2(-6.0, 0.0), ck + Vector2(-1.5, 5.0), ck + Vector2(6.4, -5.4),
+			]), Color(0.55, 1.0, 0.62, 0.92), 2.6, true)
 		else:
 			var ptxt := "%d" % cost
-			var pwid := f.get_string_size(ptxt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
-			var pxx := rc.end.x - 13.0 - pwid
-			var pcy := rc.position.y + rc.size.y * 0.5
-			_shop_layer.draw_circle(Vector2(pxx - 7.0, pcy - 1.0), 4.2,
+			var pwid := f.get_string_size(ptxt, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x
+			var pxx := rc.end.x - 14.0 - pwid
+			_shop_layer.draw_circle(Vector2(pxx - 8.0, mid_y - 1.0), 4.6,
 				Color(1.0, 0.72, 0.26, 0.95 * dim))
-			_shop_layer.draw_string(f, Vector2(pxx, pcy + 4.0), ptxt,
-				HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(1.0, 0.82, 0.48, dim))
+			_shop_layer.draw_string(f, Vector2(pxx, mid_y + 5.0), ptxt,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(1.0, 0.82, 0.48, dim))
 
 	# 底部不再放提示文字：面板已经排满，多一行小字只会和最后一张卡片压在一起
 

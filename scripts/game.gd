@@ -102,6 +102,7 @@ var _lifecycle_check := false     # --lifecyclecheck：自测后台暂停 + 静�
 var _pause_demo := false          # --pause：自动按一次暂停再继续，验遮罩与"时间真的冻住"
 var _pausehold_demo := false      # --pausehold：手指压着摇杆时切后台，回来不能自己跑
 var _hitprobe_demo := false       # --hitprobe：量右上角设置键的触摸热区
+var _shopprobe_demo := false      # --shopprobe：量商店卡片尺寸与命中（两列三行重做版）
 
 # ---- 通关机器人（--bot，只用于端到端验收）----
 # 它会自己打怪、攒糖、回罐存糖、够了就买装备。
@@ -152,6 +153,10 @@ func _ready() -> void:
 			# 验收用：量暂停/静音/糖铺三键的热区覆盖，并对比旧规则
 			_demo_run = true
 			_hitprobe_demo = true
+		elif a == "--shopprobe":
+			# 验收用：量商店卡片高度/触控带是否到 44pt，核对四角与缝隙命中及真实购买
+			_demo_run = true
+			_shopprobe_demo = true
 		elif a == "--auto":
 			_auto = true
 		elif a == "--walk":
@@ -322,6 +327,8 @@ func _ready() -> void:
 		_run_pausehold_demo()
 	if _hitprobe_demo:
 		_run_hitprobe_demo()
+	if _shopprobe_demo:
+		_run_shopprobe_demo()
 
 
 ## --pause：按一次暂停、停两秒、再继续。三件事一起验：
@@ -449,6 +456,139 @@ func _run_hitprobe_demo() -> void:
 		"PASS" if opened and closed else "FAIL")
 	if not (muted_ok and opened and closed):
 		print("[HITPROBE] E2E -> FAIL")
+
+
+## --shopprobe：糖铺从"单列 6 行"重做成"两列 3 行"后的验收。
+## 三件事：① 每张卡高度/触控带到没到 44pt（按最保守的 iPhone SE 横屏折算）；
+## ② 卡片四角、两卡之间的缝隙、面板外，命中归谁；③ 真按下去买的是不是那件。
+## 顺带确认面板没有压到右下主技能热区。
+func _run_shopprobe_demo() -> void:
+	await get_tree().create_timer(0.6, true, false, true).timeout
+	_candy = 60
+	hud.set_candy(_candy, 0.0)
+	hud.open_shop(true)
+	await get_tree().process_frame
+	var to_pt := 375.0 / 720.0
+	var floor_u := 44.0 / to_pt
+	var cards: Array[Rect2] = hud._shop_cards
+	var ok := true
+	print("[SHOPPROBE] 1u≈", snappedf(to_pt, 0.001), "pt；44pt=", snappedf(floor_u, 1),
+		"u；面板 ", hud._shop_panel.size, " 卡片 ", cards.size(), " 张×",
+		Hud.SHOP_COLS, " 列")
+
+	# ① 尺寸与排布
+	for k in cards.size():
+		var rc: Rect2 = cards[k]
+		var h_pt := rc.size.y * to_pt
+		var band_pt := (rc.size.y + Hud.SHOP_GAP) * to_pt
+		print("[SHOPPROBE] #%d %-5s %.0fx%.0fu = %.1fpt 高 / 触控带 %.1fpt" % [
+			k, String(Items.ORDER[k]), rc.size.x, rc.size.y, h_pt, band_pt])
+		if h_pt < 44.0 or band_pt < 44.0:
+			ok = false
+			print("  ! 高度/触控带不足 44pt")
+		if not hud._shop_panel.encloses(rc):
+			ok = false
+			print("  ! 卡片越出面板")
+		for j in range(k + 1, cards.size()):
+			if rc.intersects(cards[j]):
+				ok = false
+				print("  ! 与 #", j, " 重叠")
+	# 列/行结构：每行两张、对齐
+	for k in cards.size():
+		var row := int(k / Hud.SHOP_COLS)
+		var col := k % Hud.SHOP_COLS
+		if col == 1 and not is_equal_approx(cards[k].position.y, cards[k - 1].position.y):
+			ok = false
+			print("  ! 同行不对齐 #", k)
+		if row > 0 and not is_equal_approx(cards[k].position.x, cards[k - Hud.SHOP_COLS].position.x):
+			ok = false
+			print("  ! 同列不对齐 #", k)
+
+	# ② 不挡右下主技能热区（_press 用 r*1.18 做真实命中半径）
+	var main_c: Vector2 = hud._btn_centers[0]
+	var main_r: float = hud._btn_radii[0] * 1.18
+	var clearance := (main_c.y - main_r) - hud._shop_panel.end.y
+	print("[SHOPPROBE] 面板底=", snappedf(hud._shop_panel.end.y, 1), "u  主技能热区顶=",
+		snappedf(main_c.y - main_r, 1), "u  余量=", snappedf(clearance, 1), "u -> ",
+		"PASS" if clearance >= 0.0 else "FAIL")
+	if clearance < 0.0:
+		ok = false
+
+	# ③ 命中归属：中心 + 四角内缩 8u 必须是自己；缝隙中点归相邻那张
+	var hit_bad := 0
+	for k in cards.size():
+		var rc: Rect2 = cards[k]
+		var probes: Array[Vector2] = [
+			rc.get_center(),
+			rc.position + Vector2(8.0, 8.0),
+			Vector2(rc.end.x - 8.0, rc.position.y + 8.0),
+			Vector2(rc.position.x + 8.0, rc.end.y - 8.0),
+			rc.end - Vector2(8.0, 8.0),
+		]
+		for p in probes:
+			if hud.shop_hit(p) != k:
+				hit_bad += 1
+				ok = false
+				print("  ! 卡 #", k, " 内点 ", p, " 命中 ", hud.shop_hit(p))
+		if k % Hud.SHOP_COLS < Hud.SHOP_COLS - 1 and k + 1 < cards.size():
+			var gap_p := Vector2(rc.end.x + Hud.SHOP_GAP * 0.5, rc.get_center().y)
+			if hud.shop_hit(gap_p) != k + 1:
+				hit_bad += 1
+				ok = false
+				print("  ! 卡 #", k, " 右缝命中 ", hud.shop_hit(gap_p))
+		if k + Hud.SHOP_COLS < cards.size():
+			var gap_v := Vector2(rc.get_center().x, rc.end.y + Hud.SHOP_GAP * 0.5)
+			if hud.shop_hit(gap_v) != k + Hud.SHOP_COLS:
+				hit_bad += 1
+				ok = false
+				print("  ! 卡 #", k, " 下缝命中 ", hud.shop_hit(gap_v))
+	if hud.shop_hit(Vector2(4.0, 4.0)) != -1:
+		hit_bad += 1
+		ok = false
+		print("  ! 面板外仍命中卡片")
+	print("[SHOPPROBE] 命中归属 卡片内×", cards.size() * 5, "+缝隙+面板外 错=", hit_bad,
+		" -> ", "PASS" if hit_bad == 0 else "FAIL")
+
+	# ④ 端到端：真按下去，买到的必须是目标那件；再点一次（已购）不能再扣糖/占格
+	var bought: Array[String] = []
+	var cap := func(id: String) -> void: bought.append(id)
+	hud.item_buy.connect(cap)
+	var e2e_bad := 0
+	var candy0 := _candy
+	var spent := 0
+	for k in cards.size():
+		var rc: Rect2 = cards[k]
+		var want := String(Items.ORDER[k])
+		var cost := int(Items.info(want)["cost"])
+		# 中心：首次购买
+		bought.clear()
+		hud._press(0, rc.get_center())
+		await get_tree().process_frame
+		spent += cost
+		if bought.is_empty() or bought[bought.size() - 1] != want:
+			e2e_bad += 1
+			ok = false
+			print("  ! 点 #", k, " 应发 ", want, " 实发 ", bought)
+		if _owned.count(want) != 1 or _candy != candy0 - spent:
+			e2e_bad += 1
+			ok = false
+			print("  ! 首次购买异常 #", k, " 持有=", _owned.count(want),
+				" 糖=", _candy, " 期望=", candy0 - spent)
+		# 右下角内缩 10u：已购卡，不能再买一次
+		var c_mid := _candy
+		var n_mid := _owned.size()
+		bought.clear()
+		hud._press(0, rc.end - Vector2(10.0, 10.0))
+		await get_tree().process_frame
+		if _owned.count(want) != 1 or _candy != c_mid or _owned.size() != n_mid:
+			e2e_bad += 1
+			ok = false
+			print("  ! 已购重复购买 #", k, " 持有=", _owned.count(want),
+				" 糖 ", c_mid, "->", _candy, " 格数 ", n_mid, "->", _owned.size())
+	hud.item_buy.disconnect(cap)
+	print("[SHOPPROBE] 端到端 买6件(糖 ", candy0, "->", _candy, ") + 已购重点6次 错=",
+		e2e_bad, " -> ", "PASS" if e2e_bad == 0 else "FAIL")
+	print("[SHOPPROBE] 全部 -> ", "PASS" if ok else "FAIL")
 
 
 ## 旧的热区规则，只给 --hitprobe 做对照：圆×1.35、暂停→静音→糖铺先到先得。
@@ -688,9 +828,13 @@ func _recalc_stats() -> void:
 		hud.set_gear(_owned, _stats)
 
 
-## 买装备。返回 false 表示买不了（糖不够 / 格子满 / 已死），HUD 用返回值做反馈。
+## 买装备。返回 false 表示买不了（糖不够 / 格子满 / 已买过 / 已死）。
 func buy(id: String) -> bool:
 	if hero == null or hero.dead:
+		return false
+	# 已拥有的直接拒绝：糖铺里点到已购卡片（手滑多点一下、或双击）不能重复扣糖，
+	# 更不能把同一件反复塞进 _owned 吃满 6 格，让后面的装备永远买不了。
+	if _owned.has(id):
 		return false
 	if _owned.size() >= Items.MAX_SLOTS:
 		Sfx.play("deny", -8.0)

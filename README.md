@@ -73,7 +73,7 @@ godot --path . -- --cap=2,8,20 --out=res://shots --tag=run
 --auto            自动轮放技能（画面不崩的底线检查）
 --walk            喂绕圈虚拟摇杆，让主角真的走起来
 --gear=all        六件装备全上；--gear=boots,shield 只穿指定
---shop            开局摊开糖铺
+--shop            开局摊开糖铺（两列×三行卡片，单卡 86u≈44.8pt 高）
 --tier=4          把时钟拨到第 4 波
 --elite           在主角旁边固定放两只精英兵做对比
 --combo           定时放 nova→stone，验证挂霜与焦糖脆裂连携
@@ -89,6 +89,7 @@ godot --path . -- --cap=2,8,20 --out=res://shots --tag=run
 --pause           1.6s 后自动按暂停、停 2s 再继续；截图验遮罩，并核对局内时间真的冻住
 --pausehold       模拟"手指压着摇杆时切后台"（系统不补 touch-up），回来角色不能自己走
 --hitprobe        量右上角暂停/静音/糖铺三键的热区：图标内必中、44pt 环无死区、环外不误触
+--shopprobe       量糖铺卡片高度/触控带（≥44pt）、四角与缝隙命中、真实购买与已购重点不重复扣糖
 ```
 
 ## 代码地图
