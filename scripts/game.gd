@@ -1033,7 +1033,9 @@ func hero_regen() -> float:
 func _build_ground() -> void:
 	ground = Sprite2D.new()
 	ground.name = "Ground"
-	ground.texture = load("res://assets/map/ground.png")
+	# 地面是纯 RGB 不透明贴图：存 JPEG q92（1.4MB）而不是 PNG（6.8MB），
+	# 肉眼看不出差别，但仓库和安装包都小 5MB，弱网推送也不会卡死。
+	ground.texture = load("res://assets/map/ground.jpg")
 	ground.centered = false
 	# 地面要比场地大一圈（见 CAM_PAD）：相机在贴边时还得能把主角放在画面中间。
 	# 这里直接把同一张图等比放大，而不是"再铺一层补边"——

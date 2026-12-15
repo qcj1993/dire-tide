@@ -93,6 +93,23 @@ godot --path . -- --cap=2,8,20 --out=res://shots --tag=run
 --touchprobe      真机触屏边界：同键双指不重复触发/不抢按下态、旋转清手指状态、设置键双击去抖、双击再来一局不重复重开且第二下不误起杆
 ```
 
+## 美术素材（原创）
+
+`assets/units/`（英雄 / 南瓜小兵 / 青兜帽投手 / 紫甲精英 / 熔糖石像 Boss）、`assets/map/ground.jpg`、
+`assets/icons/skill_*.png` 全部为原创生成 + 抠图，不含任何第三方游戏素材
+（Dota 2 等商业游戏的模型/贴图即使非商用也受版权保护，且是 3D 资产，不能直接搬进 2D 工程）。
+
+重画 / 新增素材的管线：
+
+1. 生成时要求"纯品红底 `#FF00FF`、无阴影 / 地面 / 文字 / 水印"；原图放 `assets/gen2/`（未入库）
+2. 抠图：均匀底用 `tools/cutout.py`；**带暗角 / 渐变底用 `tools/cutout_poly.py`**
+   （四边像素鲁棒拟合二次多项式得到逐像素背景色，再按最大通道差取 alpha、反解前景去洋红渗色），
+   `--clean x0,y0,x1,y1;...` 抹掉右下角水印
+3. 技能图标统一居中贴进 128×128 透明方图；`hud._draw_symbol()` 有贴图就画贴图，缺图自动退回线稿
+4. **新 PNG 入库前必须跑 `godot --headless --path . --import`**，否则运行时报 `No loader found`
+5. 贴图引用 / 渲染高度在 `scripts/config.gd` 的 `UNITS[*].tex / height`；
+   `scripts/unit.gd` 的 `tint` 只按队伍做小幅校色（原画本身已带足身份色）
+
 ## 代码地图
 
 | 文件 | 职责 |

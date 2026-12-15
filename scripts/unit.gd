@@ -105,6 +105,7 @@ func _build() -> void:
 	# Sprite2D 只能挂一个 material，所以不能再像以前那样描边一个、变形一个。
 	mat.shader = load("res://shaders/unit.gdshader")
 	mat.set_shader_parameter("half_h", tex.get_height() * 0.5)
+	mat.set_shader_parameter("aspect", float(tex.get_width()) / maxf(1.0, float(tex.get_height())))
 	mat.set_shader_parameter("width", 2.0 if kind == "hero" else 1.8)
 	mat.set_shader_parameter("strength", 0.9)
 	if kind == "hero":
@@ -143,24 +144,24 @@ func _build() -> void:
 	# 队伍色调：主角保持原色，敌人整体推成"脏黄/褐"，跟主角的冷绿拉开。
 	# 注意：这里必须喂 uniform，不能写 _sprite.modulate ——
 	# 着色器结尾把 COLOR 整个覆盖，modulate 会被吃掉（之前一直是白设的）。
+	# 换了一整套原创高奇幻原画之后，每个兵种自己已经带足身份色
+	# （南瓜橙 / 精英紫 / 投手青 / Boss 琥珀），旧版"把同一张绿贴图乘成不同色"
+	# 的重染色不再需要：这里只做小幅校色，把各兵种往场上那几盏暖灯的方向推一点，
+	# 保住原画的高光层次，别像旧版那样把 R 乘到 1.45 直接烧掉纹理。
 	if kind == "creep":
-		_tint = Color(1.45, 0.78, 0.62)
+		_tint = Color(1.10, 0.95, 0.86)
 	elif kind == "brute":
-		# 精英兵要的是"紫"，不是"暗"。
-		# 贴图本身是绿的，乘一个紫色调（R/B 高、G 低）才压得下去；
-		# 之前给 (1.05,0.70,1.42) 出来是橄榄色——因为绿通道没降够，
-		# 视觉上只是"一件更脏的绿衣服"，完全起不到优先目标的作用。
-		_tint = Color(1.45, 0.48, 1.72)
+		# 新原画本身是紫黑甲壳 + 琥珀尖刺，轻微提紫即可，不必再压绿通道
+		_tint = Color(1.14, 0.97, 1.10)
 	elif kind == "spitter":
-		# 荧光蓝：不能偏绿——主角的斗篷就是绿的，青绿在暗场里会和"自己"糊在一起。
-		# 场上唯一的高饱和冷蓝，才是"远处有东西在扔你"的最快识别信号。
-		_tint = Color(0.34, 0.94, 1.66)
+		# 青兜帽 + 青焰糖球，提一点冷青，在暖色小兵堆里最先被看见
+		_tint = Color(0.95, 1.04, 1.12)
 	elif kind == "boss":
-		_tint = Color(1.20, 0.92, 0.84)
+		# Boss 原画暗部很沉，抬亮让裂纹里的熔糖在暗场里也亮得出来
+		_tint = Color(1.42, 1.16, 1.04)
 	elif kind == "hero":
-		# 抬亮 18%：贴图原画偏暗（深绿近乎黑），不抬亮在暗场地里只剩轮廓；
-		# 但抬太多会"发白"，绿色会退成灰绿，所以只抬到能看清盔甲纹路为止。
-		_tint = Color(1.18, 1.21, 1.13)
+		# 新主角原画已经是高饱和翠绿 + 金边，不再需要 18% 提亮
+		_tint = Color(1.08, 1.10, 1.05)
 	else:
 		_tint = Color(1.0, 1.0, 1.0)
 	mat.set_shader_parameter("tint", _tint)

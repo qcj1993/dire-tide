@@ -21,6 +21,7 @@ shader_type canvas_item;
 // 注意：Godot 4 的 fragment 里不能 return，只能走 if/else 赋值。
 
 uniform float half_h = 64.0;                        // 贴图一半高度（局部空间）
+uniform float aspect = 1.0;                         // 贴图宽/高：糖霜结晶按像素取格，非正方图不还原会拉长
 uniform float lean : hint_range(-1.7, 1.7) = 0.0;   // 前倾 / 挥砍 / 倒地（弧度），绕脚底转
 uniform float squash : hint_range(0.5, 1.7) = 1.0;  // 纵向压缩比
 uniform float flash : hint_range(0.0, 1.5) = 0.0;   // 受击闪白
@@ -138,16 +139,22 @@ void fragment() {
 	}
 
 	// 糖霜：粉白糖壳覆盖 + 结晶亮点。要点是"还能看出是什么怪"——
-	// 只往粉白混 62%，不洗成纯白；再按 UV 撒几粒结晶高光，读作裹了层糖霜。
+	// 只往粉白混 40%，不洗成纯白；再撒几粒细结晶高光，读作裹了层糖霜。
 	if (sugar > 0.001 && outc.a > 0.05) {
 		// 只混 0.40：再高就把怪洗成白剪纸，看不出原本是哪种敌人。
 		// 糖霜是"裹了一层"不是"换了个模型"，原图的明暗必须留着。
 		outc.rgb = mix(outc.rgb, vec3(1.0, 0.80, 0.88), 0.40 * sugar);
-		// 结晶亮点：UV 网格上取少量固定点位，不随时间闪（避免像噪点抖动）
-		vec2 cell = floor(wuv * vec2(9.0, 13.0));
-		float h = fract(sin(dot(cell, vec2(12.9898, 78.233))) * 43758.5453);
-		if (h > 0.93) {
-			outc.rgb = mix(outc.rgb, vec3(1.0, 0.99, 1.0), 0.55 * sugar);
+		// 结晶亮点：按贴图像素切成约 9px 的小格、每格取中心一颗软亮点。
+		// 旧版是 9x13 的格子直接整格刷白：小兵身上还行，到了 420px 的 Boss
+		// 就是一块块 30px 的白色方块，像贴图漏了没加载。
+		// 必须乘 aspect 还原像素比例，否则非正方形贴图会拉成长条。
+		vec2 px = wuv * vec2(aspect, 1.0) * (half_h * 2.0 / 9.0);
+		vec2 g = floor(px);
+		float h = fract(sin(dot(g, vec2(12.9898, 78.233))) * 43758.5453);
+		if (h > 0.88) {
+			vec2 f = fract(px) - 0.5;
+			float spark = smoothstep(0.40, 0.06, length(f));
+			outc.rgb = mix(outc.rgb, vec3(1.0, 0.99, 1.0), spark * 0.70 * sugar);
 		}
 	}
 

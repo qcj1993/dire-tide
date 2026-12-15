@@ -52,6 +52,16 @@ static var _restart_guard_pending := false
 const SETTINGS_TAP_GUARD_MS := 260
 var _tap_ms := {"pause": -100000, "mute": -100000, "shop": -100000}
 
+# 技能键图标：原创手绘图标贴图（assets/icons/），顺序与 _btn_centers 一致
+# （0=普攻 1=糖霜新星 2=糖玻璃盾 3=焦糖陨石）。贴图缺失时自动退回程序化线稿。
+const SKILL_ICON_PATHS := [
+	"res://assets/icons/skill_attack.png",
+	"res://assets/icons/skill_nova.png",
+	"res://assets/icons/skill_shield.png",
+	"res://assets/icons/skill_stone.png",
+]
+static var _skill_icons: Array[Texture2D] = []
+
 # ---- 数值 ----
 var _hp := 1.0
 var _hp_max := 1.0
@@ -829,6 +839,19 @@ func _draw_buttons() -> void:
 
 func _draw_symbol(c: Vector2, r: float, idx: int, ready: bool) -> void:
 	var a := 1.0 if ready else 0.42
+	if _skill_icons.is_empty():
+		for p in SKILL_ICON_PATHS:
+			_skill_icons.append(load(p) if ResourceLoader.exists(p) else null)
+	if idx >= 0 and idx < _skill_icons.size() and _skill_icons[idx] != null:
+		# 手绘技能图标：先在键心压一块暗底圆托，图标略小于外圈。
+		# 没有暗托的话，背后走过的角色/糖浆会从图标缝隙里透出来，画面发碎。
+		var s := r * 0.78
+		# 冷却态压到 0.66：原画图标压太低会在暗托上糊成一块黑（旧的"糖霜新星"直接看不见）
+		var ia := 1.0 if ready else 0.66
+		_btn_layer.draw_circle(c, r * 0.75, Color(0.040, 0.032, 0.026, 0.80 if ready else 0.56))
+		_btn_layer.draw_texture_rect(_skill_icons[idx],
+			Rect2(c - Vector2(s, s), Vector2(s, s) * 2.0), false, Color(1, 1, 1, ia))
+		return
 	var col := Color(C_TEXT.r, C_TEXT.g, C_TEXT.b, a)
 	var hi := Color(C_WARM.r, C_WARM.g, C_WARM.b, a)
 	var u := r * 0.44

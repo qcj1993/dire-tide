@@ -28,12 +28,11 @@ const UNITS := {
 		"bar": 0.55,
 		"bob": 1.0,
 	},
-	# 精英兵：同一个贴图放大 1.35 倍 + 推成紫调。
-	# 不新画一张图是有意为之——剪影一致才让人一眼认出"这是小兵里的头目"，
-	# 换造型反而要多花一次认知成本。
+	# 精英兵：以前沿用 creep_melee 贴图、整体推成紫调。现在有专属原画：
+	# 重甲石像鬼 + 紫色甲壳 + 琥珀尖刺，剪影一眼就和圆头南瓜兵分开。
 	"brute": {
-		"tex": "res://assets/units/creep_melee.png",
-		"height": 84.0,
+		"tex": "res://assets/units/creep_brute.png",
+		"height": 86.0,
 		"hurt_r": 19.0,
 		"push_r": 32.0,
 		"shadow": 1.45,
@@ -41,13 +40,13 @@ const UNITS := {
 		"bar": 0.72,
 		"bob": 1.2,
 	},
-	# 远程兵：同一个贴图压小一号 + 冷青色调。
+	# 远程兵：专属原画——青色兜帽哥布林 + 糖浆球法杖 + 背后小锅。
 	# 加它的理由不是"多一种怪"，是**走位**：只有近战的时候，玩家站在原地
 	# 把刀砍出去就够了，移动键只剩"追杀"一个用途；
 	# 有了能隔着 200px 扔东西的兵，站着不动就一定会掉血，走位才有价值。
 	"spitter": {
-		"tex": "res://assets/units/creep_melee.png",
-		"height": 54.0,
+		"tex": "res://assets/units/creep_spitter.png",
+		"height": 58.0,
 		"hurt_r": 14.0,
 		"push_r": 23.0,
 		"shadow": 1.30,
