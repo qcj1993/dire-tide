@@ -614,12 +614,12 @@ func show_banner(text: String) -> void:
 	, 1.0, 0.0, 3.2).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 
 
-func feedback_hit() -> void:
+func feedback_hit(tint: Color = Color(1, 1, 1), strength: float = 0.85) -> void:
 	_flash = 1.0
 	var t := create_tween()
 	t.tween_method(func(v: float) -> void:
 		_flash = v
-		_flash_rect.modulate = Color(1, 1, 1, v * 0.85)
+		_flash_rect.modulate = Color(tint.r, tint.g, tint.b, v * strength)
 	, 1.0, 0.0, 0.32).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 
 

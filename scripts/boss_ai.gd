@@ -18,6 +18,9 @@ signal telegraph(kind: String, pos: Vector2, radius: float, dur: float, dir: Vec
 signal strike(kind: String, pos: Vector2, radius: float, dmg: float)
 signal enraged()
 signal phase2()
+## 表现层钩子：BossAI 只管"什么时候动"，拖尾/急停扬尘交给 BossFx。
+signal dash_trail(pos: Vector2, dir: Vector2)
+signal dash_stop(pos: Vector2, dir: Vector2)
 
 enum State { IDLE, CHASE, WINDUP, CHARGE, SLAM, RECOVER, ROAR }
 
@@ -61,6 +64,7 @@ var _slam_pos := Vector2.ZERO
 var _combo := 0                # 二阶段冲锋的第二段
 var _extra_recover := 0.0      # 额外的僵直（砸地比冲锋多陷一会儿）
 var _next_attack := State.CHARGE
+var _trail_t := 0.0            # 冲锋拖尾节流（每 0.04s 发一次，别每帧生成节点）
 
 
 func setup(b: Unit, h: Unit) -> void:
@@ -111,6 +115,7 @@ func _enter(s: State) -> void:
 	_timer = 0.0
 	_armed = false
 	_hit_done = false
+	_trail_t = 0.0
 
 
 func _speed_chase() -> float:
@@ -174,6 +179,12 @@ func _process_charge(delta: float) -> void:
 	boss.position += _charge_dir * spd * delta
 	boss.face_to(_charge_dir.x)
 
+	# 冲锋拖尾：定频发信号，节奏和 60fps/120fps 解耦
+	_trail_t -= delta
+	if _trail_t <= 0.0:
+		_trail_t = 0.04
+		dash_trail.emit(boss.position, _charge_dir)
+
 	if not _hit_done:
 		var gap: float = hero.position.distance_to(boss.position)
 		if gap <= CHARGE_HIT_R:
@@ -186,6 +197,8 @@ func _process_charge(delta: float) -> void:
 		or boss.position.y < 60.0 or boss.position.y > 1640.0
 
 	if moved >= CHARGE_DIST or out_of_world:
+		# 不管后面是折返还是收步，先给一次"急停"的落点反馈
+		dash_stop.emit(boss.position, _charge_dir)
 		# 二阶段：一次冲锋结束后立刻折返再来一段（"追着不放"的手感）
 		if _phase2 and _combo == 0 and not hero.dead:
 			_combo = 1
@@ -196,6 +209,7 @@ func _process_charge(delta: float) -> void:
 			_charge_from = boss.position
 			_hit_done = false
 			_timer = 0.0
+			_trail_t = 0.0
 			boss.pulse(1.6)
 			telegraph.emit("charge", boss.position, 96.0, 0.18, back)
 			return
@@ -245,3 +259,11 @@ func state_name() -> String:
 
 func is_enraged() -> bool:
 	return _enraged
+
+
+func is_phase2() -> bool:
+	return _phase2
+
+
+func dash_dir() -> Vector2:
+	return _charge_dir

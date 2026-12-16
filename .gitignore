@@ -3,3 +3,6 @@
 /shots/
 *.tmp
 /shots_log/
+
+# 生成素材原图（洋红底），只留抠好的成品入库
+/assets/gen2/

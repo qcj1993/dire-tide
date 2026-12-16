@@ -20,6 +20,13 @@ var ground: Sprite2D
 var decor: Sprite2D
 var camera: Camera2D
 var ambient: CanvasModulate
+var _vat_lamps: Array[PointLight2D] = []
+var _vat_glows: Array[Sprite2D] = []
+var _hero_light: PointLight2D
+var _boss_light: PointLight2D
+var _light_t := 0.0
+var _boss_light_base := 0.40
+var _boss_light_col := Color(1.0, 0.52, 0.26)
 var rng := RandomNumberGenerator.new()
 
 var entities: Node2D
@@ -104,6 +111,10 @@ var _pausehold_demo := false      # --pausehold：手指压着摇杆时切后台
 var _hitprobe_demo := false       # --hitprobe：量右上角设置键的触摸热区
 var _shopprobe_demo := false      # --shopprobe：量商店卡片尺寸与命中（两列三行重做版）
 var _touchprobe_demo := false     # --touchprobe：真机触屏边界（双指同键/旋转/双击重开）
+var _bossfx_demo := false        # --bossfx：Boss 技能特效逐招演示（仅截图验收）
+var _bossfx_t := 0.0
+var _bossfx_i := 0
+var _bossfx_n := {"slam": 0, "charge_hit": 0, "charge_stop": 0, "trail": 0, "phase2": 0, "enrage": 0}
 
 # ---- 通关机器人（--bot，只用于端到端验收）----
 # 它会自己打怪、攒糖、回罐存糖、够了就买装备。
@@ -167,6 +178,10 @@ func _ready() -> void:
 		elif a == "--walk":
 			_auto = true
 			_walk = true
+		elif a == "--bossfx":
+			# 验收用：冻结 Boss AI，按固定节拍依次放砸地/冲锋命中/急停/二阶段/狂暴
+			_demo_run = true
+			_bossfx_demo = true
 		elif a == "--shop":
 			# 验收用：开局就把糖铺摊开，截 UI 图
 			_shop_demo = true
@@ -283,6 +298,8 @@ func _ready() -> void:
 	_recalc_stats()
 	_build_arrow()
 	Sfx.start_bgm()
+	if _bossfx_demo:
+		_setup_bossfx_demo()
 	if _rage_demo and boss != null:
 		boss.hp = boss.max_hp * 0.30
 		boss._bar.queue_redraw()
@@ -1124,9 +1141,12 @@ func _build_candles(spots: Array) -> void:
 
 # ---------------------------------------------------------------- 光照
 func _build_lights() -> void:
+	# 环境光不再接近纯白：压成偏冷的月夜底色，让局部暖光（糖罐、主角提灯、Boss 熔糖）
+	# 真的"亮起来"而不是在一片平光里加一点看不见的黄。
+	# 读性底线：0.52 以下小兵原画会被暗部吃掉，冷色补到蓝通道 0.68 保住轮廓。
 	ambient = CanvasModulate.new()
 	ambient.name = "Ambient"
-	ambient.color = Color(0.92, 0.96, 0.90)
+	ambient.color = Color(0.55, 0.63, 0.69)
 	add_child(ambient)
 
 	for i in 3:
@@ -1144,25 +1164,27 @@ func _add_vat(pos: Vector2, idx: int) -> void:
 	root.position = pos
 	add_child(root)
 
-	# 教训：之前 sprite scale 1.9 + PointLight texture_scale 2.6（≈665px）+ energy 1.6，
-	# 等于在场地中间糊了一坨芥末黄，主角走进去直接被吃掉。
-	# 光要“从罐口出来”，所以体积光收小、灯降到 1.0，亮度主要靠罐体自身。
+	# 光要“从罐口出来”。环境光压暗之后，灯的半径和能量反而要重新放大：
+	# 之前 ambient≈0.92 时 0.85 能量基本被平光吞掉；现在 1.75 能量 + 2.25 半径
+	# 才在冷地面上铺出一圈看得见的暖池，同时不至于把罐口糊成一块黄饼。
 	var glow := Sprite2D.new()
 	glow.texture = _radial_texture(Color(1.0, 0.62, 0.24, 1.0), Color(1.0, 0.62, 0.24, 0.0), 256)
-	glow.scale = Vector2(1.05, 1.05)
+	glow.scale = Vector2(1.30, 1.30)
 	glow.position = Vector2(0, -58)
-	glow.modulate = Color(1, 1, 1, 0.20)
+	glow.modulate = Color(1, 1, 1, 0.22)
 	glow.z_index = -80
 	root.add_child(glow)
+	_vat_glows.append(glow)
 
 	var lamp := PointLight2D.new()
 	lamp.texture = glow.texture
-	lamp.color = Color(1.0, 0.60, 0.24)
-	lamp.energy = 0.85
-	lamp.texture_scale = 1.35
-	lamp.position = Vector2(0, -84)
+	lamp.color = Color(1.0, 0.63, 0.33)
+	lamp.energy = 1.40
+	lamp.texture_scale = 2.15
+	lamp.position = Vector2(0, -82)
 	lamp.z_index = 1
 	root.add_child(lamp)
+	_vat_lamps.append(lamp)
 
 	var body := Node2D.new()
 	body.set_script(preload("res://scripts/vat_draw.gd"))
@@ -1211,6 +1233,7 @@ func _build_entities() -> void:
 	boss.setup("boss", 1)
 	boss.position = center + Vector2(268, 96)
 	entities.add_child(boss)
+	_add_boss_light(boss)
 	_attach_boss_ai()
 
 	# 五个小怪围成半弧：既要有包围感，又不能叠成一坨
@@ -1227,6 +1250,59 @@ func _build_entities() -> void:
 
 
 # ---------------------------------------------------------------- Boss 行为
+## --bossfx：把 Boss 与主角摆进同一画面、冻结 AI 与刷怪，按固定节拍逐招放特效。
+## 只用于截图验收：正常游玩不会进这里，也不写存档。
+func _setup_bossfx_demo() -> void:
+	var center := Vector2(WORLD.x * 0.5, WORLD.y * 0.56)
+	hero.position = center + Vector2(-70, 74)
+	hero.face_to(1.0)
+	boss.position = center + Vector2(120, 38)
+	boss.face_to(-1.0)
+	for c in creeps:
+		if is_instance_valid(c):
+			c.queue_free()
+	creeps.clear()
+	if arena != null:
+		arena.active = false
+	if boss_ai != null:
+		boss_ai.set_process(false)
+	_auto = false
+	_joy = Vector2.ZERO
+	if camera != null:
+		camera.position = hero.position + Vector2(0, -30)
+	_bossfx_t = 0.0
+	_bossfx_i = 0
+	print("[BOSSFX] demo armed hero=", hero.position, " boss=", boss.position)
+
+
+func _bossfx_step(delta: float) -> void:
+	_bossfx_t += delta
+	if _bossfx_i >= 5:
+		return
+	var at: float = float([0.5, 2.0, 3.2, 4.6, 6.6][_bossfx_i])
+	if _bossfx_t < at:
+		return
+	_bossfx_i += 1
+	match _bossfx_i:
+		1:
+			BossFx.slam(self, boss.position + Vector2(-58, 36), 150.0, false)
+			print("[BOSSFX] slam")
+		2:
+			BossFx.charge_hit(self, hero.position + Vector2(-8, 0), Vector2(-1, 0.18).normalized(), false)
+			print("[BOSSFX] charge_hit")
+		3:
+			BossFx.charge_stop(self, boss.position + Vector2(-84, 30), Vector2(-1, 0.05), false)
+			print("[BOSSFX] charge_stop")
+		4:
+			BossFx.phase_shift(self, boss.position)
+			_set_boss_light(0.58, Color(1.0, 0.62, 0.30))
+			print("[BOSSFX] phase_shift")
+		5:
+			BossFx.enrage(self, boss.position)
+			_set_boss_light(0.78, Color(1.0, 0.32, 0.14))
+			print("[BOSSFX] enrage")
+
+
 func _attach_boss_ai() -> void:
 	if boss == null or not ResourceLoader.exists("res://scripts/boss_ai.gd"):
 		return
@@ -1237,6 +1313,8 @@ func _attach_boss_ai() -> void:
 	boss_ai.strike.connect(_on_boss_strike)
 	boss_ai.enraged.connect(_on_boss_enraged)
 	boss_ai.phase2.connect(_on_boss_phase2)
+	boss_ai.dash_trail.connect(_on_boss_dash_trail)
+	boss_ai.dash_stop.connect(_on_boss_dash_stop)
 
 
 func _on_boss_telegraph(kind: String, pos: Vector2, radius: float, dur: float,
@@ -1246,12 +1324,16 @@ func _on_boss_telegraph(kind: String, pos: Vector2, radius: float, dur: float,
 
 
 func _on_boss_strike(kind: String, pos: Vector2, radius: float, dmg: float) -> void:
+	var enraged := boss_ai != null and boss_ai.is_enraged()
 	if kind == "slam":
-		SkillFx.cast(self, "stone", pos, Vector2.DOWN, Color(0.88, 0.52, 0.26))
+		# 石像的砸地不再是"主角焦糖陨石的放大版"：震波、地裂、飞石、尘环、余火
+		# 全部走 BossFx 专属一套，和主角的焦糖金技能在体量和形变上彻底分开。
+		BossFx.slam(self, pos, radius, enraged)
+		_bossfx_n["slam"] = int(_bossfx_n["slam"]) + 1
 	else:
-		var from := boss.position + Vector2(0, -float(boss.def["height"]) * 0.45)
-		Fx.burst(self, from, Color(1.0, 0.52, 0.26), 20, 340.0)
-		Fx.ring(self, boss.position, Color(1.0, 0.48, 0.24), 96.0, 0.34)
+		var dir := boss_ai.dash_dir() if boss_ai != null else Vector2.RIGHT
+		BossFx.charge_hit(self, pos, dir, enraged)
+		_bossfx_n["charge_hit"] = int(_bossfx_n["charge_hit"]) + 1
 
 	_shake = maxf(_shake, 1.0 if kind == "slam" else 0.7)
 	var reach := radius + float(hero.def["hurt_r"]) * 0.5
@@ -1267,10 +1349,22 @@ func _on_boss_strike(kind: String, pos: Vector2, radius: float, dmg: float) -> v
 			hitstop(0.045)
 
 
+func _on_boss_dash_trail(pos: Vector2, dir: Vector2) -> void:
+	BossFx.charge_trail(self, pos, dir, boss_ai != null and boss_ai.is_enraged())
+	_bossfx_n["trail"] = int(_bossfx_n["trail"]) + 1
+
+
+func _on_boss_dash_stop(pos: Vector2, dir: Vector2) -> void:
+	BossFx.charge_stop(self, pos, dir, boss_ai != null and boss_ai.is_enraged())
+	_bossfx_n["charge_stop"] = int(_bossfx_n["charge_stop"]) + 1
+	_shake = maxf(_shake, 0.38)
+
+
 func _on_boss_phase2() -> void:
 	# 二阶段只是"冲锋变成两段"这种读不出来的变化，必须靠声画点明
-	Fx.ring(self, boss.position, Color(1.0, 0.62, 0.24), 260.0, 0.62)
-	Fx.burst(self, boss.position + Vector2(0, -70), Color(1.0, 0.70, 0.30), 22, 300.0)
+	BossFx.phase_shift(self, boss.position)
+	_bossfx_n["phase2"] = int(_bossfx_n["phase2"]) + 1
+	_set_boss_light(0.58, Color(1.0, 0.62, 0.30))
 	_shake = maxf(_shake, 0.85)
 	Sfx.play("stone", -6.0, 0.85)
 	Sfx.vibrate(130)
@@ -1279,11 +1373,12 @@ func _on_boss_phase2() -> void:
 
 
 func _on_boss_enraged() -> void:
-	Fx.ring(self, boss.position, Color(1.0, 0.24, 0.16), 220.0, 0.7)
-	Fx.burst(self, boss.position + Vector2(0, -80), Color(1.0, 0.32, 0.18), 30, 380.0)
+	BossFx.enrage(self, boss.position)
+	_bossfx_n["enrage"] = int(_bossfx_n["enrage"]) + 1
+	_set_boss_light(0.78, Color(1.0, 0.32, 0.14))
 	_shake = maxf(_shake, 1.3)
 	if hud != null:
-		hud.feedback_hit()
+		hud.feedback_hit(Color(1.0, 0.30, 0.20), 0.72)
 		hud.set_boss_enraged()
 		hud.show_banner("石像狂暴了")
 	Sfx.play("roar", -2.0)
@@ -1291,14 +1386,54 @@ func _on_boss_enraged() -> void:
 
 
 func _add_hero_light(u: Unit) -> void:
-	# 主角单独给一盏暖光：让"我在哪"一眼可辨，也给披风边缘一点轮廓光
+	# 主角单独给一盏暖光：让"我在哪"一眼可辨，也给披风边缘一点轮廓光。
+	# 半径要盖住脚下 + 身前一小圈（约 480px），刚好在冷色地面上切出一个"提灯圈"。
 	var l := PointLight2D.new()
-	l.texture = _radial_texture(Color(1, 0.88, 0.70, 1.0), Color(1, 0.88, 0.70, 0.0), 256)
-	l.color = Color(1.0, 0.86, 0.66)
-	l.energy = 0.55
-	l.texture_scale = 1.1
-	l.position = Vector2(0, -46)
+	l.texture = _radial_texture(Color(1, 0.86, 0.68, 1.0), Color(1, 0.86, 0.68, 0.0), 256)
+	l.color = Color(1.0, 0.84, 0.62)
+	l.energy = 0.58
+	l.texture_scale = 1.75
+	l.position = Vector2(0, -42)
 	u.add_child(l)
+	_hero_light = l
+
+
+func _add_boss_light(u: Unit) -> void:
+	# Boss 自身带一盏熔糖色点光：胸口像一块烧红的炭，把周围地面和靠近的主角
+	# 染上一层橙。阶段变化只改能量/颜色，不换节点——多一盏灯多一份 draw。
+	var l := PointLight2D.new()
+	l.texture = _radial_texture(Color(1.0, 0.56, 0.28, 1.0), Color(1.0, 0.56, 0.28, 0.0), 256)
+	l.color = _boss_light_col
+	l.energy = _boss_light_base
+	l.texture_scale = 2.3
+	l.position = Vector2(0, -116)
+	u.add_child(l)
+	_boss_light = l
+
+
+## 灯不是死数：罐火/提灯像呼吸一样轻微起伏（两条不整除的正弦），Boss 熔糖光随阶段加码。
+## 只在 _process 里写 energy，不动节点结构，也不会每帧触发重绘。
+func _update_lights(delta: float) -> void:
+	_light_t += delta
+	for i in _vat_lamps.size():
+		var k := 0.90 + 0.08 * sin(_light_t * 4.7 + float(i) * 2.1) \
+			+ 0.045 * sin(_light_t * 9.3 + float(i) * 3.7)
+		_vat_lamps[i].energy = 1.40 * k
+		if i < _vat_glows.size():
+			_vat_glows[i].modulate.a = 0.20 + 0.055 * k
+	if _hero_light != null and is_instance_valid(_hero_light):
+		_hero_light.energy = 0.58 * (0.94 + 0.06 * sin(_light_t * 5.1) + 0.03 * sin(_light_t * 11.0))
+	if _boss_light != null and is_instance_valid(_boss_light):
+		var bk := 0.90 + 0.10 * sin(_light_t * 6.3) + 0.05 * sin(_light_t * 14.7)
+		_boss_light.energy = _boss_light_base * bk
+		_boss_light.color = _boss_light_col
+
+
+func _set_boss_light(base: float, col: Color) -> void:
+	_boss_light_base = base
+	_boss_light_col = col
+	if _boss_light != null and is_instance_valid(_boss_light):
+		_boss_light.color = col
 
 
 # ---------------------------------------------------------------- 相机
@@ -1319,25 +1454,27 @@ func _build_camera() -> void:
 
 # ---------------------------------------------------------------- 氛围
 func _build_atmosphere() -> void:
+	# 世界后期层放在 HUD(10) 之下、场景(0) 之上：
+	# 对比度/辉光/暗角只作用在战场上，不把血条和按钮一起压暗。
 	var layer := CanvasLayer.new()
 	layer.name = "Atmosphere"
-	layer.layer = 50
+	layer.layer = 5
 	add_child(layer)
 
-	var vig := TextureRect.new()
-	vig.texture = _radial_texture(Color(0, 0, 0, 0), Color(0.010, 0.014, 0.011, 0.48), 512)
-	vig.texture.fill_to = Vector2(1.0, 1.0)
-	vig.stretch_mode = TextureRect.STRETCH_SCALE
-	vig.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	vig.set_anchors_preset(Control.PRESET_FULL_RECT)
-	vig.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	layer.add_child(vig)
+	# 先让引擎把此前画好的世界拷进 back buffer，后面的调色矩形才读得到画面
+	var copy := BackBufferCopy.new()
+	copy.copy_mode = BackBufferCopy.COPY_MODE_VIEWPORT
+	layer.add_child(copy)
 
-	var fog := ColorRect.new()
-	fog.color = Color(0.05, 0.11, 0.10, 0.035)
-	fog.set_anchors_preset(Control.PRESET_FULL_RECT)
-	fog.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	layer.add_child(fog)
+	var grade := ColorRect.new()
+	grade.name = "Grade"
+	grade.color = Color(1, 1, 1, 1)
+	grade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	grade.set_anchors_preset(Control.PRESET_FULL_RECT)
+	var mat := ShaderMaterial.new()
+	mat.shader = load("res://shaders/grade.gdshader")
+	grade.material = mat
+	layer.add_child(grade)
 
 
 # ---------------------------------------------------------------- HUD / 触屏
@@ -1804,6 +1941,8 @@ func _process(delta: float) -> void:
 			_cd["stone"] = 0.0
 			_cast_skill("stone")
 			print("[COMBO] stone 释放，糖霜目标应触发脆裂")
+	if _bossfx_demo:
+		_bossfx_step(delta)
 	if _bot:
 		_bot_step(delta)
 	elif _auto:
@@ -1830,7 +1969,7 @@ func _process(delta: float) -> void:
 	_vat_step(delta)
 
 	# 刷怪
-	if _result == 0:
+	if _result == 0 and not _bossfx_demo:
 		_wave_t -= delta
 		if _wave_t <= 0.0:
 			# 刷怪间隔从 4.6 收到 3.6。这是为了让"输出"真正影响"糖的产出"：
@@ -1851,6 +1990,7 @@ func _process(delta: float) -> void:
 
 	_separate()
 	_update_occluders()
+	_update_lights(delta)
 
 	# 相机软跟随
 	camera.position = camera.position.lerp(hero.position + Vector2(0, -30), 1.0 - pow(0.001, delta))
@@ -1865,6 +2005,8 @@ func _process(delta: float) -> void:
 
 
 func _hero_step(delta: float) -> void:
+	if _bossfx_demo:
+		return
 	# 摇杆一推，就完全交给玩家：不再自动贴脸（手游里"和我抢方向"是最难受的）
 	# 移动要有惯性。以前是 position += 摇杆 * 速度，零加速零减速，
 	# 结果角色像被鼠标拖着走的贴图，看不出"在走路"。
@@ -2259,6 +2401,8 @@ func debug_state() -> Dictionary:
 		"fx_types": _child_hist(),
 		"hero": hero.state(),
 		"boss": boss.state() if is_instance_valid(boss) else null,
+		"boss_ai": boss_ai.state_name() if boss_ai != null else "",
+		"bossfx": _bossfx_n.duplicate(),
 		"creeps_alive": creeps.filter(func(c): return is_instance_valid(c) and not c.dead).size(),
 		"brutes_alive": creeps.filter(func(c): return is_instance_valid(c) and not c.dead and c.kind == "brute").size(),
 		"units": units.slice(0, 3),

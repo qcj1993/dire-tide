@@ -78,6 +78,8 @@ godot --path . -- --cap=2,8,20 --out=res://shots --tag=run
 --elite           在主角旁边固定放两只精英兵做对比
 --combo           定时放 nova→stone，验证挂霜与焦糖脆裂连携
 --shield          1.0s 后自动起盾，专查球壳有没有把主角糊成一颗亮球
+--rage            开局把 Boss 压到 30% 血，走真实的二阶段 + 狂暴演出分支
+--bossfx          冻结 Boss AI，按固定节拍逐招演示砸地/冲锋命中/急停/二阶段/狂暴（Boss 特效验收）
 --spit            三只投手排一列，检查远程辨识度与弹道
 --die             1.2s 后打死主角，看倒地
 --win / --lose    直接走胜利 / 失败结算
@@ -110,18 +112,47 @@ godot --path . -- --cap=2,8,20 --out=res://shots --tag=run
 5. 贴图引用 / 渲染高度在 `scripts/config.gd` 的 `UNITS[*].tex / height`；
    `scripts/unit.gd` 的 `tint` 只按队伍做小幅校色（原画本身已带足身份色）
 
+## 光照与 Boss 技能特效
+
+**光照对比**（`game.gd::_build_lights/_update_lights/_build_atmosphere` + `shaders/grade.gdshader`）：
+
+- 环境光从接近纯白 `(0.92, 0.96, 0.90)` 压成冷月夜 `(0.55, 0.63, 0.69)`，让局部暖光成为画面主角
+- 三只糖罐各带一盏暖色 `PointLight2D`（半径 2.15×、能量 ≈1.4），并做双正弦呼吸；主角带随身的提灯暖光，
+  Boss 胸口带熔糖色点光（普通 0.40 → 二阶段 0.58 → 狂暴 0.78，颜色同步转红）
+- 单位投影 `light_mask = 0`，不被点光提亮成"浮空亮斑"
+- 世界后期放在独立 `CanvasLayer(layer=5)`，位于 HUD(10) 之下：`BackBufferCopy(VIEWPORT)` → `grade.gdshader`
+  做对比度/冷暖分离/亮度阈值软辉光/椭圆暗角/细颗粒；只调战场，血条、糖店、结算卡保持原色
+
+**Boss 技能特效**（`scripts/boss_fx.gd`，全部程序化，节点都用定时 tween 回收）：
+
+| 招式 | 演出 | 触发 |
+|---|---|---|
+| 砸地 `slam()` | 白热核 + 焦痕 + 三重震波（狂暴第四环）+ 放射地裂（带分叉）+ 速度线 + 飞石 + 尘环 + 余火 | `BossAI.strike("slam")` |
+| 冲锋拖尾 `charge_trail()` | 地面拖痕 + 反方向扬尘 + 偶发余火（0.04s 节流） | `BossAI.dash_trail` |
+| 冲锋命中 `charge_hit()` | 三道前方弧形冲击 + 定向火花 + 短地裂 + 定向飞石 | `BossAI.strike("charge")` |
+| 冲锋急停 `charge_stop()` | 焦痕 + 双层小震波 + 速度线 + 尘爆 + 短地裂 | `BossAI.dash_stop`（折返/收步都发） |
+| 二阶段 `phase_shift()` | 金色三重环（错时）+ 两侧火柱 + 上升余烬 + 碎光 | `BossAI.phase2` |
+| 狂暴 `enrage()` | 红橙三段脉冲（0 / 0.32 / 0.64s），与 1.15s 咆哮等长；HUD 边缘闪红 | `BossAI.enraged` |
+
+**冲锋预警走廊**：`Telegraph` 对 `kind == "charge"` 不再只画脚下圈 + 箭头，而是按真实命中宽度
+（`CHARGE_HIT_R`）和冲锋距离（`CHARGE_DIST`）画一条带状走廊：内部随前摇进度加深、两侧虚线边界、
+流动箭头和终端线，明确告诉玩家"往哪躲、躲多远"。
+
 ## 代码地图
 
 | 文件 | 职责 |
 |---|---|
-| `scripts/game.gd` | 主循环、战斗判定、经济、结算、所有验收开关 |
+| `scripts/game.gd` | 主循环、战斗判定、经济、结算、光照/后期、所有验收开关 |
 | `scripts/config.gd` | **全部数值**。改平衡只动这里，逻辑代码不写魔法数字 |
 | `scripts/unit.gd` | 单位基类：软投影 / 三半径 / 程序化动作参数 / 倒地 |
 | `shaders/unit.gdshader` | 顶点变形 + 描边 + 轮廓光 + 闪白 + 队伍色调 |
+| `shaders/grade.gdshader` | 世界后期：对比度/冷暖分离/软辉光/暗角/细颗粒（HUD 之下） |
 | `scripts/items.gd` | 装备表、加成结算、程序化图标 |
 | `scripts/gear_fx.gd` | 装备的"看得见"层（地面 ADD 混合层 + 身体层） |
 | `scripts/hud.gd` | 触屏 HUD：单 `_input()` 分发器、糖铺、糖心、结算卡、新手提示 |
 | `scripts/sfx.gd` | 14 个程序化合成音 + 12s 无缝底噪（autoload `Sfx`） |
 | `scripts/arena.gd` | 糖泉危害：预警圈 + 程序化柱体贴图 |
-| `scripts/boss_ai.gd` | 石像 AI：冲锋 / 砸地 / 二阶段 / 狂暴 |
+| `scripts/boss_ai.gd` | 石像 AI：冲锋 / 砸地 / 二阶段 / 狂暴；发拖尾/急停表现信号 |
+| `scripts/boss_fx.gd` | Boss 专属技能特效：砸地/冲锋/阶段变化（`BossFx`） |
+| `scripts/telegraph.gd` | 预警圈 + 冲锋走廊（范围、进度、方向） |
 | `scripts/fx.gd` | 粒子与光环。**一次性节点用定时 tween 回收，不依赖 `finished` 信号** |

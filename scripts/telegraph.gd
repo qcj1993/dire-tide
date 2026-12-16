@@ -60,6 +60,12 @@ func _draw() -> void:
 	var fire := _t >= _dur
 	var col := Color(1, 0.92, 0.82) if fire else _tint
 
+	# 冲锋预警：除了脚下圆圈，再画一条"冲锋走廊"——长度到冲锋终止线，
+	# 宽度就是实际命中宽度。以前只有圈里一根箭头，玩家不知道它会冲多远；
+	# 现在走廊边线和流动的箭头把"往哪躲、躲多远"一次说清。
+	if _kind == "charge":
+		_draw_charge_lane(col, fire, k)
+
 	# 内填充：一圈从中心涨到边界的实心椭圆。
 	# 以前是"从中心扫一个扇形"（pts 从 ZERO 起、角度只扫到 TAU*k），
 	# 那个扇形在屏幕上带着两条直边，看起来像一块被切坏的饼，还不如不画。
@@ -111,3 +117,54 @@ func _draw() -> void:
 			draw_colored_polygon(PackedVector2Array([
 				tip + d * 14.0, tip - d * 8.0 + perp * 10.0, tip - d * 8.0 - perp * 10.0,
 			]), tone)
+
+
+## 冲锋走廊：一条从 Boss 身前延伸到冲锋终止线的带状区域。
+## 轮廓是虚线 + 两侧亮边，内部填充随前摇进度加深，箭头沿冲锋方向流动。
+func _draw_charge_lane(col: Color, fire: bool, k: float) -> void:
+	var d := _dir
+	if d.length() < 0.01:
+		return
+	d = d.normalized()
+	var perp := Vector2(-d.y, d.x)
+	var hw := BossAI.CHARGE_HIT_R + 4.0        # 命中半径 72，外扩 4px 让边线不压住判定
+	var l0 := 34.0
+	var l1 := BossAI.CHARGE_DIST + 10.0
+	var a0 := d * l0 - perp * hw
+	var a1 := d * l1 - perp * hw
+	var b1 := d * l1 + perp * hw
+	var b0 := d * l0 + perp * hw
+
+	# 内部填充：前摇进度越接近满，走廊内越红
+	var fill_a := 0.20 if fire else (0.055 + 0.10 * k)
+	draw_colored_polygon(PackedVector2Array([a0, a1, b1, b0]),
+		Color(col.r, col.g, col.b, fill_a))
+
+	# 两侧边线：虚线，提示"这也是会被撞到的范围"
+	var dash := 26.0
+	var gap := 15.0
+	for side in [-1.0, 1.0]:
+		var off: Vector2 = perp * hw * side
+		var s := l0
+		while s < l1:
+			var e := minf(s + dash, l1)
+			draw_line(d * s + off, d * e + off,
+				Color(col.r, col.g, col.b, 0.62 if not fire else 0.9), 2.4, true)
+			s += dash + gap
+
+	# 终端线：冲锋最远到达的位置，超出这条线就安全
+	draw_line(d * l1 - perp * hw, d * l1 + perp * hw,
+		Color(col.r, col.g, col.b, 0.85), 3.0, true)
+
+	# 流动箭头：沿冲锋方向往前推，读出"从哪来、往哪去"
+	var chev_n := 5
+	var phase := clampf(_t / _dur, 0.0, 1.0) if not fire else 1.0
+	for i in range(chev_n):
+		var u := fposmod(phase * 0.9 + float(i) / float(chev_n), 1.0)
+		var c := d * lerpf(l0 + 24.0, l1 - 26.0, u)
+		var a := 0.62 * (1.0 - u * 0.55) * (0.45 + 0.55 * k)
+		if fire:
+			a = 0.85
+		var back := c - d * 16.0
+		var pts := PackedVector2Array([back + perp * 20.0, c, back - perp * 20.0])
+		draw_polyline(pts, Color(col.r, col.g, col.b, a), 3.2, true)

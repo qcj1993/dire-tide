@@ -73,6 +73,9 @@ func _build() -> void:
 	_shadow = Sprite2D.new()
 	_shadow.texture = soft_dot()
 	_shadow.z_index = -2
+	# 阴影不吃点光：点光在着色器里是加色的，一盏暖灯扫过会把黑投影提成一块亮斑，
+	# 人就像浮起来一样。light_mask=0 让影子只受环境光影响，永远稳稳压在地上。
+	_shadow.light_mask = 0
 	_shadow.modulate = Color(0.02, 0.03, 0.02, 0.85)
 	var sr: float = def["push_r"] * def["shadow"] * 1.85
 	_shadow.scale = Vector2(sr / 64.0, sr * 0.40 / 64.0)
