@@ -91,7 +91,10 @@ var _shop_title_y := 0.0
 var _gear: Array = []
 var _gear_stats := {}
 var _boss_rage := false
+var _boss_phase2 := false
 var _rage_t := 0.0
+var _phase_flash := 0.0          # 跨过阶段刻线时的一下高亮（1→0 衰减）
+var _phase_flash_kind := 0       # 1=二阶段 2=狂暴
 
 # ---- 局内进度 / 结算 ----
 var _tier := 1
@@ -536,9 +539,18 @@ func set_boss_hp(cur: float, max_hp: float) -> void:
 		_boss_layer.queue_redraw()
 
 
+func set_boss_phase2() -> void:
+	_boss_phase2 = true
+	_phase_flash = 1.0
+	_phase_flash_kind = 1
+	_boss_layer.queue_redraw()
+
+
 func set_boss_enraged() -> void:
 	_boss_rage = true
 	_rage_t = 0.0
+	_phase_flash = 1.0
+	_phase_flash_kind = 2
 	_boss_layer.queue_redraw()
 
 
@@ -729,6 +741,9 @@ func _process(delta: float) -> void:
 	# 于是"跳动"其实一次都没跳 —— 只有掉血那一帧碰巧是亮的。
 	if _boss_rage:
 		_rage_t += delta
+		_boss_layer.queue_redraw()
+	if _phase_flash > 0.0:
+		_phase_flash = maxf(0.0, _phase_flash - delta * 0.85)
 		_boss_layer.queue_redraw()
 	# 结算卡上的按钮有呼吸描边，必须逐帧重画
 	if _result != 0:
@@ -1026,12 +1041,33 @@ func _draw_boss() -> void:
 		var gx := x + bar_w * float(k) / 20.0
 		_boss_layer.draw_line(Vector2(gx, y + 2.0), Vector2(gx, y + bar_h - 2.0),
 			Color(0, 0, 0, 0.22), 1.0)
-	# 阶段阈值刻线（62% / 35%）：让玩家能预判"什么时候会变招"。
-	# 没有这两道线，Boss 突然多打一段冲锋会读作"bug"，而不是"进二阶段了"。
-	for th: float in [0.62, 0.35]:
+	# 阶段阈值刻度（二阶段 62% / 狂暴 35%，直接读 BossAI 的常量，别再出现写死数字对不上）：
+	# 没跨过时是亮金菱形刻度，跨过的那道压暗并染成阶段色，玩家一眼知道还差多少进下一形态。
+	# 刚跨过的一瞬整条血条泛一下光、刻线拉成一道高光柱，替代"没看懂就进新阶段"的突兀。
+	var ticks := [BossAI.PHASE2_AT, BossAI.RAGE_AT]
+	for ti in ticks.size():
+		var th: float = float(ticks[ti])
 		var tx := x + bar_w * th
-		_boss_layer.draw_line(Vector2(tx, y - 4.0), Vector2(tx, y + bar_h + 4.0),
-			Color(0.96, 0.74, 0.38, 0.80), 1.8, true)
+		var passed := ratio < th
+		var tcol := Color(0.96, 0.74, 0.38, 0.85)
+		if ti == 1 and _boss_rage:
+			tcol = Color(1.0, 0.34, 0.24, 0.88)
+		elif ti == 0 and _boss_phase2:
+			tcol = Color(1.0, 0.62, 0.30, 0.72)
+		elif passed:
+			tcol = Color(0.96, 0.74, 0.38, 0.32)
+		_boss_layer.draw_line(Vector2(tx, y - 4.0), Vector2(tx, y + bar_h + 4.0), tcol, 1.8, true)
+		_boss_layer.draw_colored_polygon(PackedVector2Array([
+			Vector2(tx, y - 9.0), Vector2(tx + 4.2, y - 4.8),
+			Vector2(tx, y - 0.6), Vector2(tx - 4.2, y - 4.8),
+		]), tcol)
+	if _phase_flash > 0.0:
+		var fa := _phase_flash * _phase_flash
+		var fth: float = BossAI.PHASE2_AT if _phase_flash_kind == 1 else BossAI.RAGE_AT
+		var fx := x + bar_w * fth
+		var fcol := Color(1.0, 0.78, 0.42, 0.62 * fa) if _phase_flash_kind == 1 else Color(1.0, 0.34, 0.22, 0.78 * fa)
+		_boss_layer.draw_rect(Rect2(x, y, bar_w, bar_h), Color(fcol.r, fcol.g, fcol.b, 0.22 * fa))
+		_boss_layer.draw_line(Vector2(fx, y - 13.0), Vector2(fx, y + bar_h + 11.0), fcol, 2.8, true)
 	# 狂暴后边框改成跳动的高饱和红：玩家不用看血量也知道"他变了"。
 	# 但只跳头 2.6 秒 —— 之后收成一次轻微呼吸。
 	# 一直大幅闪会让左上角永远在抢注意力，玩到后期反而看不见血量。
@@ -1138,10 +1174,8 @@ func _draw_shop() -> void:
 		return
 
 	var p := _shop_panel
-	_shop_layer.draw_rect(p, Color(0.055, 0.048, 0.038, 0.92))
-	_shop_layer.draw_rect(p, C_EDGE, false, 2.0)
-	_shop_layer.draw_rect(Rect2(p.position.x + 2.0, p.position.y + 2.0, p.size.x - 4.0, 2.0),
-		Color(C_WARM.r, C_WARM.g, C_WARM.b, 0.20))
+	_shop_layer.draw_rect(p, Color(0.062, 0.054, 0.043, 0.94))
+	_draw_panel_frame(_shop_layer, p, 1.0, C_EDGE)
 
 	# 标题 + 当前糖数
 	_shop_layer.draw_string(f, Vector2(p.position.x + 12.0, _shop_title_y + 3.0), "糖 铺",
@@ -1217,6 +1251,35 @@ func _draw_shop() -> void:
 	# 底部不再放提示文字：面板已经排满，多一行小字只会和最后一张卡片压在一起
 
 
+## 面板金属质感：顶部受光带 + 底部压暗 + 双线描边 + 四角铜包边。
+## 纯平色矩形在暗场里像 UI 占位框，这几笔高光/暗边把"木匣镶铜"的厚度做出来。
+func _draw_panel_frame(layer: CanvasItem, rc: Rect2, a: float, edge: Color) -> void:
+	var inner := Rect2(rc.position.x + 2.0, rc.position.y + 2.0, rc.size.x - 4.0, rc.size.y - 4.0)
+	layer.draw_rect(Rect2(inner.position, Vector2(inner.size.x, inner.size.y * 0.20)),
+		Color(1.0, 0.88, 0.66, 0.055 * a))
+	layer.draw_rect(Rect2(inner.position.x, inner.position.y + inner.size.y * 0.20,
+		inner.size.x, inner.size.y * 0.16), Color(1.0, 0.88, 0.66, 0.022 * a))
+	layer.draw_rect(Rect2(inner.position.x, rc.end.y - inner.size.y * 0.34,
+		inner.size.x, inner.size.y * 0.34 - 2.0), Color(0.0, 0.0, 0.0, 0.16 * a))
+	layer.draw_rect(rc, Color(edge.r, edge.g, edge.b, edge.a * a), false, 2.0)
+	layer.draw_rect(rc.grow(-7.0), Color(C_EDGE_DIM.r, C_EDGE_DIM.g, C_EDGE_DIM.b, 0.55 * a), false, 1.2)
+	layer.draw_line(Vector2(rc.position.x + 12.0, rc.position.y + 2.0),
+		Vector2(rc.end.x - 12.0, rc.position.y + 2.0), Color(1.0, 0.90, 0.66, 0.30 * a), 1.4)
+	# 四角铜包边：L 形短折线，压在外框内侧
+	var cl := 13.0
+	var col := Color(minf(edge.r + 0.10, 1.0), minf(edge.g + 0.10, 1.0), minf(edge.b + 0.06, 1.0), 0.95 * a)
+	var corners := [
+		[Vector2(rc.position.x + 3.0, rc.position.y + 3.0), Vector2(1, 0), Vector2(0, 1)],
+		[Vector2(rc.end.x - 3.0, rc.position.y + 3.0), Vector2(-1, 0), Vector2(0, 1)],
+		[Vector2(rc.position.x + 3.0, rc.end.y - 3.0), Vector2(1, 0), Vector2(0, -1)],
+		[Vector2(rc.end.x - 3.0, rc.end.y - 3.0), Vector2(-1, 0), Vector2(0, -1)],
+	]
+	for cd in corners:
+		var o: Vector2 = cd[0]
+		layer.draw_line(o, o + (cd[1] as Vector2) * cl, col, 2.4, true)
+		layer.draw_line(o, o + (cd[2] as Vector2) * cl, col, 2.4, true)
+
+
 # ---------------------------------------------------------------- 结算卡
 ## 一局打完必须有一个"停住"的画面。只弹一行横幅然后世界继续转，
 ## 玩家的第一反应不是"我赢了"，而是"是不是还有什么没触发"。
@@ -1245,14 +1308,9 @@ func _draw_result() -> void:
 	var c := Vector2(_w * 0.5, _h * 0.5 + rise)
 	var card := Rect2(c.x - cw * 0.5, c.y - ch * 0.5, cw, ch)
 
-	# 卡片：亚光深底 + 双线琥珀边 + 顶部一条高光线
+	# 卡片：亚光深底 + 金属包边（顶部受光、四角铜包边）
 	_result_layer.draw_rect(card, Color(0.085, 0.072, 0.056, 0.96 * a))
-	_result_layer.draw_rect(card, Color(C_EDGE.r, C_EDGE.g, C_EDGE.b, 0.95 * a), false, 2.0)
-	_result_layer.draw_rect(card.grow(-7.0), Color(C_EDGE_DIM.r, C_EDGE_DIM.g, C_EDGE_DIM.b,
-		0.55 * a), false, 1.2)
-	_result_layer.draw_line(Vector2(card.position.x + 12.0, card.position.y + 2.0),
-		Vector2(card.end.x - 12.0, card.position.y + 2.0),
-		Color(1.0, 0.90, 0.66, 0.30 * a), 1.4)
+	_draw_panel_frame(_result_layer, card, a, C_EDGE)
 
 	var title := "夜宴开席" if win else "糖心耗尽"
 	var tcol := Color(1.0, 0.84, 0.44, a) if win else Color(0.92, 0.36, 0.30, a)

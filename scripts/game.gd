@@ -24,6 +24,7 @@ var _vat_lamps: Array[PointLight2D] = []
 var _vat_glows: Array[Sprite2D] = []
 var _hero_light: PointLight2D
 var _boss_light: PointLight2D
+var _candles: Node2D          # 烛火层：Boss 阶段/重击时调用 flare() 做全场明暗呼应
 var _light_t := 0.0
 var _boss_light_base := 0.40
 var _boss_light_col := Color(1.0, 0.52, 0.26)
@@ -1137,6 +1138,14 @@ func _build_candles(spots: Array) -> void:
 	flames.set_script(load("res://scripts/candle_flames.gd"))
 	flames.spots = spots.duplicate()
 	add_child(flames)
+	_candles = flames
+
+
+## 场地烛火呼应：Boss 换阶段、砸地、冲锋命中时推一把火势；
+## 火色跟着阶段偏（二阶段琥珀、狂暴赤红），玩家不看血条也能感到"场子变了"。
+func _flare_candles(amount: float, col: Color) -> void:
+	if _candles != null and is_instance_valid(_candles):
+		_candles.flare(amount, col)
 
 
 # ---------------------------------------------------------------- 光照
@@ -1286,20 +1295,29 @@ func _bossfx_step(delta: float) -> void:
 	match _bossfx_i:
 		1:
 			BossFx.slam(self, boss.position + Vector2(-58, 36), 150.0, false)
+			_flare_candles(0.50, Color(1.0, 0.68, 0.26))
 			print("[BOSSFX] slam")
 		2:
 			BossFx.charge_hit(self, hero.position + Vector2(-8, 0), Vector2(-1, 0.18).normalized(), false)
+			_flare_candles(0.28, Color(1.0, 0.66, 0.24))
 			print("[BOSSFX] charge_hit")
 		3:
 			BossFx.charge_stop(self, boss.position + Vector2(-84, 30), Vector2(-1, 0.05), false)
+			_flare_candles(0.20, Color(1.0, 0.66, 0.24))
 			print("[BOSSFX] charge_stop")
 		4:
 			BossFx.phase_shift(self, boss.position)
 			_set_boss_light(0.58, Color(1.0, 0.62, 0.30))
+			_flare_candles(0.55, Color(1.0, 0.78, 0.36))
+			if hud != null:
+				hud.set_boss_phase2()
 			print("[BOSSFX] phase_shift")
 		5:
 			BossFx.enrage(self, boss.position)
 			_set_boss_light(0.78, Color(1.0, 0.32, 0.14))
+			_flare_candles(1.0, Color(1.0, 0.34, 0.15))
+			if hud != null:
+				hud.set_boss_enraged()
 			print("[BOSSFX] enrage")
 
 
@@ -1329,10 +1347,12 @@ func _on_boss_strike(kind: String, pos: Vector2, radius: float, dmg: float) -> v
 		# 石像的砸地不再是"主角焦糖陨石的放大版"：震波、地裂、飞石、尘环、余火
 		# 全部走 BossFx 专属一套，和主角的焦糖金技能在体量和形变上彻底分开。
 		BossFx.slam(self, pos, radius, enraged)
+		_flare_candles(0.75 if enraged else 0.50, Color(1.0, 0.68, 0.26))
 		_bossfx_n["slam"] = int(_bossfx_n["slam"]) + 1
 	else:
 		var dir := boss_ai.dash_dir() if boss_ai != null else Vector2.RIGHT
 		BossFx.charge_hit(self, pos, dir, enraged)
+		_flare_candles(0.36 if enraged else 0.28, Color(1.0, 0.66, 0.24))
 		_bossfx_n["charge_hit"] = int(_bossfx_n["charge_hit"]) + 1
 
 	_shake = maxf(_shake, 1.0 if kind == "slam" else 0.7)
@@ -1355,7 +1375,9 @@ func _on_boss_dash_trail(pos: Vector2, dir: Vector2) -> void:
 
 
 func _on_boss_dash_stop(pos: Vector2, dir: Vector2) -> void:
-	BossFx.charge_stop(self, pos, dir, boss_ai != null and boss_ai.is_enraged())
+	var er := boss_ai != null and boss_ai.is_enraged()
+	BossFx.charge_stop(self, pos, dir, er)
+	_flare_candles(0.26 if er else 0.20, Color(1.0, 0.66, 0.24))
 	_bossfx_n["charge_stop"] = int(_bossfx_n["charge_stop"]) + 1
 	_shake = maxf(_shake, 0.38)
 
@@ -1365,10 +1387,12 @@ func _on_boss_phase2() -> void:
 	BossFx.phase_shift(self, boss.position)
 	_bossfx_n["phase2"] = int(_bossfx_n["phase2"]) + 1
 	_set_boss_light(0.58, Color(1.0, 0.62, 0.30))
+	_flare_candles(0.55, Color(1.0, 0.78, 0.36))
 	_shake = maxf(_shake, 0.85)
 	Sfx.play("stone", -6.0, 0.85)
 	Sfx.vibrate(130)
 	if hud != null:
+		hud.set_boss_phase2()
 		hud.show_banner("石像 · 第二形态")
 
 
@@ -1376,6 +1400,7 @@ func _on_boss_enraged() -> void:
 	BossFx.enrage(self, boss.position)
 	_bossfx_n["enrage"] = int(_bossfx_n["enrage"]) + 1
 	_set_boss_light(0.78, Color(1.0, 0.32, 0.14))
+	_flare_candles(1.0, Color(1.0, 0.34, 0.15))
 	_shake = maxf(_shake, 1.3)
 	if hud != null:
 		hud.feedback_hit(Color(1.0, 0.30, 0.20), 0.72)
