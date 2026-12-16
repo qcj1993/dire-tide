@@ -1157,13 +1157,18 @@ func _draw_shop() -> void:
 	_shop_layer.draw_string(f, Vector2(cx, _shop_title_y + 2.0), coin,
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color(1.0, 0.86, 0.52, 1.0))
 
-	# 已购 6 格
+	# 已购 6 格：空着的一排小方框不写说明会被当成占位块，右侧补一行"装备 n/6"
 	for i in _slot_rects.size():
 		var rc: Rect2 = _slot_rects[i]
 		_shop_layer.draw_rect(rc, Color(0.030, 0.027, 0.021, 0.88))
 		_shop_layer.draw_rect(rc, Color(C_EDGE_DIM.r, C_EDGE_DIM.g, C_EDGE_DIM.b, 0.38), false, 1.0)
 		if i < _gear.size():
 			Items.draw_icon(_shop_layer, rc.get_center(), rc.size.y * 0.42, String(_gear[i]), 1.0)
+	if _slot_rects.size() > 0:
+		var last: Rect2 = _slot_rects[_slot_rects.size() - 1]
+		_shop_layer.draw_string(f, Vector2(last.end.x + 12.0, last.position.y + last.size.y * 0.68),
+			"装备 %d/%d" % [_gear.size(), Items.MAX_SLOTS],
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.72, 0.68, 0.58, 0.62))
 
 	# 六张卡片
 	for i in _shop_cards.size():
