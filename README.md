@@ -61,6 +61,23 @@ godot --path . --resolution 1280x720
 产物：Actions → 对应 run → Artifacts → `DireTide-unsigned-ipa`（约 28MB，未签名）。
 签名/越狱安装（AltStore、Sideloadly 等）由使用者自行处理。
 
+## Android 构建
+
+`.github/workflows/android-apk.yml`，推 `main` 或手动 `workflow_dispatch` 触发，ubuntu runner。
+
+- 导出预设 `Android`（`export_presets.cfg` 的 `preset.1`）：非 gradle，只出 `arm64-v8a`，`export_format=APK`
+- 每次构建用 `keytool` 现场生成一把临时 JKS（别名 `diretide` / 密码 `diretide123`），
+  把路径 `sed` 进预设的 `keystore/release="__KEYSTORE__"` 占位后导出 → **已签名可直接侧载**，
+  但换一次构建 key 就变，不能覆盖安装旧版；长期更新/上架需换成自己的固定 keystore
+- 编辑器设置写 `~/.config/godot/editor_settings-4.3.tres`（带小版本号），
+  且 `export/android/java_sdk_path`、`export/android/android_sdk_path` 都必须显式填
+- 模板缓存里只留 `android_debug.apk / android_release.apk / android_source.zip / version.txt`
+- 预设图标：`icon_192.png`（桌面）、`icon_adaptive_fg_432.png`（前景，透明底 272 居中）、
+  `icon_adaptive_bg_432.png`（深色底 `#0d0e0d`）
+
+产物：Actions → 对应 run → Artifacts → `DireTide-android-apk`（`DireTide.apk`，约 35~45MB，release 模板，已签名）。
+本机无 Android SDK/JDK，安卓包只走云端构建。
+
 ## 验收开关
 
 所有开关都走 `--` 之后，正常游玩不带参数完全无副作用。

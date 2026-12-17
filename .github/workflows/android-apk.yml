@@ -1,0 +1,149 @@
+name: android-apk
+
+# 目标：在 GitHub 的 ubuntu runner 上，从纯代码仓库直接产出**可直接侧载的 release APK**。
+#
+# 签名：每次构建当场用 keytool 生成一把临时开发密钥（别名/密码见下），
+#       把临时路径 sed 进 export_presets.cfg 的 __KEYSTORE__ 占位后再导出。
+#       APK 已签名，adb install / 传手机点开即可装；但换一次构建就换一把 key，
+#       不能覆盖安装旧版，上架/长期更新请换成自己的固定 keystore。
+#
+# 踩坑记录：
+#   · 非 gradle 导出只认 `android_release.apk` 预编译模板 + SDK build-tools 里的 apksigner/zipalign
+#   · 编辑器设置文件名带小版本：editor_settings-4.3.tres（不是 4.tres）
+#   · export/android/java_sdk_path 与 android_sdk_path 都要显式写，否则报"需要有效的 SDK 路径"
+#   · 导出模板目录名是 `4.3.stable`（点），下载包叫 `4.3-stable`（横杠）
+#   · 工程内 release keystore 用 __KEYSTORE__ 占位，不能把本机路径/密钥提交进仓库
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths-ignore:
+      - '**.md'
+
+env:
+  GODOT_VERSION: 4.3-stable
+  EXPORT_PRESET: Android
+  PROJECT_PATH: .
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 缓存 Godot 编辑器与导出模板
+        id: cache-godot
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/godot-bin
+            ~/.local/share/godot/export_templates
+          key: godot-${{ env.GODOT_VERSION }}-linux-android-v1
+
+      - name: 下载 Godot + 导出模板（仅 Android 所需文件）
+        if: steps.cache-godot.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p ~/godot-bin
+          BASE="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}"
+          curl -fL --retry 3 -o /tmp/godot.zip "${BASE}/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+          unzip -q /tmp/godot.zip -d ~/godot-bin
+          chmod +x ~/godot-bin/Godot_v*
+          curl -fL --retry 3 -o /tmp/templates.tpz "${BASE}/Godot_v${GODOT_VERSION}_export_templates.tpz"
+          mkdir -p /tmp/tpl && unzip -q /tmp/templates.tpz -d /tmp/tpl
+          TPL_VER="${GODOT_VERSION/-stable/.stable}"
+          DEST="$HOME/.local/share/godot/export_templates/${TPL_VER}"
+          mkdir -p "$DEST"
+          for f in android_debug.apk android_release.apk android_source.zip version.txt; do
+            if [ -f "/tmp/tpl/templates/$f" ]; then cp "/tmp/tpl/templates/$f" "$DEST/"; fi
+          done
+          ls -la "$DEST"
+          test -f "$DEST/android_release.apk"
+          test -f "$DEST/version.txt"
+          rm -rf /tmp/tpl /tmp/templates.tpz /tmp/godot.zip
+
+      - name: 配置 Android SDK / JDK / 编辑器设置
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          JAVA_BIN="$(readlink -f "$(which java)")"
+          JAVA_HOME="$(dirname "$(dirname "$JAVA_BIN")")"
+          echo "SDK=$SDK"; echo "JAVA_HOME=$JAVA_HOME"
+          java -version
+          ls "$SDK/build-tools" || true
+          ls "$SDK/platforms" || true
+          test -x "$SDK/build-tools/$(ls "$SDK/build-tools" | sort -V | tail -1)/apksigner"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+          echo "SDK_PATH=$SDK" >> "$GITHUB_ENV"
+          mkdir -p ~/.config/godot ~/.android
+          cat > ~/.config/godot/editor_settings-4.3.tres <<EOF
+          [resource]
+
+          export/android/android_sdk_path = "$SDK"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/debug_keystore = "$HOME/.android/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          EOF
+          cat ~/.config/godot/editor_settings-4.3.tres
+
+      - name: 生成临时签名密钥并写入预设
+        run: |
+          set -euo pipefail
+          mkdir -p build/android
+          KS="$PWD/build/ci-release.jks"
+          keytool -genkeypair -v -keystore "$KS" -storetype JKS \
+            -storepass diretide123 -keypass diretide123 \
+            -alias diretide -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=DireTide, OU=CI, O=DireTide, L=Local, C=CN"
+          sed -i "s|__KEYSTORE__|$KS|" export_presets.cfg
+          grep -n "keystore/release=" export_presets.cfg
+
+      - name: 确认 Godot 可用
+        run: |
+          set -euo pipefail
+          GODOT="$(find "$HOME/godot-bin" -maxdepth 1 -type f -name 'Godot_v*' | head -1)"
+          chmod +x "$GODOT"
+          echo "GODOT=$GODOT" >> "$GITHUB_ENV"
+          "$GODOT" --version
+
+      - name: 导入资源并生成 .godot 缓存
+        run: |
+          set -euo pipefail
+          "$GODOT" --headless --path "$PROJECT_PATH" --import || true
+          "$GODOT" --headless --editor --quit --path "$PROJECT_PATH" || true
+
+      - name: 导出 release APK
+        run: |
+          set -euo pipefail
+          mkdir -p build/android
+          "$GODOT" --headless --path "$PROJECT_PATH" \
+            --export-release "$EXPORT_PRESET" "build/android/DireTide.apk" 2>&1 | tee build/export.log || true
+          ls -lh build/android
+          test -s build/android/DireTide.apk
+          echo "--- APK 关键条目 ---"
+          unzip -l build/android/DireTide.apk | grep -E 'AndroidManifest|classes|libgodot|assets/|res/mipmap' | head -20
+          APKSIGNER="$(ls -d "$SDK_PATH"/build-tools/* | sort -V | tail -1)/apksigner"
+          "$APKSIGNER" verify --verbose build/android/DireTide.apk
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: DireTide-android-apk
+          path: build/android/DireTide.apk
+          retention-days: 14
+
+      - name: 上传构建日志（失败时排查用）
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs-android
+          path: |
+            build/export.log
+            export_presets.cfg
+          retention-days: 7
