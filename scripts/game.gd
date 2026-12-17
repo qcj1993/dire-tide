@@ -40,6 +40,8 @@ var creeps: Array[Unit] = []
 var _proj: GDScript = null
 var _atk_cd := 0.0
 var _hits := 0
+var _shots := 0                 # 已发射的普攻弹道数（验收用）
+var _last_shot_kind := ""       # 最近一次弹道 kind（验收用）
 
 # ---- 触屏 / 技能 ----
 var hud: Hud
@@ -100,6 +102,11 @@ var _menu_want := false          # --menu：强制先显示选人界面（截图
 var _hero_arg := ""              # --hero=<id>：直接指定英雄
 var _codex_want := false         # --codex：打开招式说明（配合 --menu / --pause）
 var _heroprobe_demo := false     # --heroprobe：选人/图鉴几何与切换断言
+var _atkprobe_demo := false      # --atkprobe：三英雄普攻动作/弹道/命中断言
+var _atkdemo := false            # --atkdemo：定时普攻截图演示（配合 --hero= 与 --cap）
+var _atk_demo_t := 0.0
+var _atk_demo_next := 0.45
+var _atk_dummy: Unit = null      # 演示/验收用固定靶（不进 creeps）
 
 # ---- 新手引导 ----
 # 0=还没开始 1=已提示移动 2=已提示击杀 3=已提示存糖 4=已提示商店 5=结束
@@ -180,6 +187,14 @@ func _ready() -> void:
 			# 验收用：选人界面几何 / 三英雄切换 / 图鉴 / 开始 / 暂停内图鉴
 			_demo_run = true
 			_heroprobe_demo = true
+		elif a == "--atkprobe":
+			# 验收用：三英雄普攻的动作（swing/lunge）、弹道种类与命中伤害断言
+			_demo_run = true
+			_atkprobe_demo = true
+		elif a == "--atkdemo":
+			# 验收用：静置假人 + 定时普攻，配合 --cap 截出手/飞行/命中
+			_demo_run = true
+			_atkdemo = true
 		elif a == "--pause":
 			# 验收用：1.6s 后按一次暂停、停 2s 再继续，截遮罩并核对局内时间冻住
 			_demo_run = true
@@ -398,6 +413,8 @@ func _ready() -> void:
 			entities.add_child(cc)
 			creeps.append(cc)
 		_combo_t = 0.0
+	if _atkprobe_demo or _atkdemo:
+		_setup_atk_demo()
 	print("[WORLD] v0.2 units=", 1 + creeps.size() + 1, " proj=", _proj != null,
 		" gear=", _owned)
 	if _lifecycle_check:
@@ -416,6 +433,8 @@ func _ready() -> void:
 		_run_resprobe_demo()
 	if _heroprobe_demo:
 		_run_heroprobe_demo()
+	if _atkprobe_demo:
+		_run_atkprobe_demo()
 
 
 ## --pause：按一次暂停、停两秒、再继续。三件事一起验：
@@ -1528,6 +1547,136 @@ func _tgprobe_step(delta: float) -> void:
 		print("[TGPROBE] spawned")
 
 
+## --atkprobe / --atkdemo 的共用布置：清场、冻结 Boss 与刷怪，只留一个固定靶。
+## 假人不进 creeps：不参与寻路/包围/分离，也不会被刷怪或索敌干扰。
+func _setup_atk_demo() -> void:
+	for c in creeps:
+		if is_instance_valid(c):
+			c.queue_free()
+	creeps.clear()
+	_wave_t = 9999.0
+	if arena != null:
+		arena.active = false
+	if boss_ai != null:
+		boss_ai.set_process(false)
+	if boss != null and is_instance_valid(boss):
+		# 把 Boss 挪出画面：石像体型太大，会把 240px 外的假人整个盖住
+		boss.visible = false
+		boss.position = hero.position + Vector2(4000, 0)
+	_auto = false
+	_joy = Vector2.ZERO
+	_hint_stage = 6
+	var center := Vector2(WORLD.x * 0.5, WORLD.y * 0.56)
+	hero.position = center + Vector2(-90, 18)
+	hero.face_to(1.0)
+	if camera != null:
+		camera.position = hero.position + Vector2(0, -30)
+	_atk_dummy = Unit.new()
+	_atk_dummy.setup("creep", 1)
+	_atk_dummy.max_hp = 9999.0
+	_atk_dummy.hp = 9999.0
+	_atk_dummy.position = hero.position + Vector2(240, -6)
+	entities.add_child(_atk_dummy)
+	_atk_demo_t = 0.0
+	_atk_demo_next = 1.5
+	print("[ATK] setup dummy=", _atk_dummy.position, " hero=", hero.position)
+
+
+func _demo_attack_dummy() -> void:
+	if hero == null or hero.dead or _atk_dummy == null or not is_instance_valid(_atk_dummy):
+		return
+	# 走和 _attack_now 完全一样的出手顺序：面向 → 挥砍 → 弹道
+	hero.face_to(_atk_dummy.position.x - hero.position.x)
+	hero.swing(1.0)
+	_fire(hero, _atk_dummy)
+
+
+func _atk_demo_step(delta: float) -> void:
+	_atk_demo_t += delta
+	if _atk_demo_t < _atk_demo_next:
+		return
+	_atk_demo_next += 0.62
+	_demo_attack_dummy()
+
+
+## --atkprobe：三英雄普攻的动作/弹道/命中逐项断言。
+## 每个英雄都检查：弹道正在飞（kind/颜色/位移）、出手动作（后收→前甩→前冲）、
+## 命中（次数 +1、假人掉血 = atk_dmg）、打完后场上不剩弹道节点。
+## --atkprobe：三英雄普攻的动作/弹道/命中逐项断言。
+## 每个英雄都检查：弹道正在飞（kind/颜色/位移）、出手动作（后收→前甩→前冲）、
+## 命中（次数 +1、假人掉血 = atk_dmg）、打完后场上不剩弹道节点。
+func _run_atkprobe_demo() -> void:
+	await get_tree().create_timer(0.35, true, false, true).timeout
+	# 预热一发：第一次出弹会带着着色器/粒子首次编译的帧卡顿，不预热会把采样全打歪
+	_apply_hero("sugar", false)
+	await get_tree().process_frame
+	_demo_attack_dummy()
+	await get_tree().create_timer(0.9, true, false, true).timeout
+	var ok := true
+	for hid: String in Balance.HERO_ORDER:
+		_apply_hero(hid, false)
+		await get_tree().process_frame
+		var hd: Dictionary = Balance.HEROES[hid]
+		var want_kind: String = String(hd["proj_kind"])
+		# 清掉上一轮可能残留的弹道
+		for ch in get_children():
+			if ch is Node2D and ch.get("_kind") != null:
+				ch.queue_free()
+		_atk_dummy.dead = false
+		_atk_dummy.hp = 9999.0
+		_atk_dummy.max_hp = 9999.0
+		_atk_dummy.position = hero.position + Vector2(240, -6)
+		_atk_dummy._bar.queue_redraw()
+		hero.face_to(1.0)
+		await get_tree().process_frame
+		var hits0 := _hits
+		_demo_attack_dummy()
+		# 1) 弹道节点在 _fire 内同步挂上：同帧就能读到 kind/颜色/起点
+		var pj: Node = null
+		for ch in get_children():
+			if ch is Node2D and ch.get("_kind") != null:
+				pj = ch
+				break
+		var kind_got: String = String(pj.get("_kind")) if pj != null else "null"
+		var p_ok: bool = pj != null and kind_got == want_kind
+		var p0: Vector2 = pj.global_position if pj != null else Vector2.ZERO
+		var pcol: Color = pj.get("_color") if pj != null else Color.BLACK
+		var want_col: Color = hd["proj_color"]
+		var c_ok: bool = pj != null and absf(pcol.r - want_col.r) + absf(pcol.g - want_col.g) + absf(pcol.b - want_col.b) < 0.03
+		# 2) 出手动作：约 0.03s 还在后收（swing<0, lunge<0），约 0.09s 已前甩前冲
+		await get_tree().create_timer(0.03, true, false, true).timeout
+		var sw_back: float = hero._swing
+		var lu_back: float = hero._lunge_px
+		await get_tree().create_timer(0.06, true, false, true).timeout
+		var sw_fwd: float = hero._swing
+		var lu_fwd: float = hero._lunge_px
+		var p_mid: Vector2 = pj.global_position if pj != null and is_instance_valid(pj) else Vector2.ZERO
+		var moved: float = p0.distance_to(p_mid) if (p0 != Vector2.ZERO and p_mid != Vector2.ZERO) else 0.0
+		var anim_ok: bool = sw_back < -0.03 and lu_back < -0.5 \
+			and sw_fwd > 0.08 and lu_fwd > 1.5
+		# 3) 命中：最多等 1.2s；伤害 = 当前 atk_dmg()
+		var wt := 0.0
+		while _hits == hits0 and wt < 1.2:
+			await get_tree().process_frame
+			wt += get_process_delta_time()
+		var dmg := atk_dmg()
+		var loss := 9999.0 - _atk_dummy.hp
+		var hit_ok: bool = _hits == hits0 + 1 and absf(loss - dmg) < 0.05
+		await get_tree().create_timer(0.32, true, false, true).timeout
+		var live := 0
+		for ch in get_children():
+			if ch is Node2D and ch.get("_kind") != null:
+				live += 1
+		var clean_ok: bool = live == 0
+		var pass_ok: bool = p_ok and c_ok and anim_ok and moved > 15.0 and hit_ok and clean_ok
+		ok = ok and pass_ok
+		print("[ATKPROBE] %-7s kind=%s/%s col=%s anim(swing=%.2f->%.2f lunge=%.1f->%.1f) moved=%.0fpx hit=%d loss=%.1f=%.1f clean=%d -> %s" % [
+			hid, kind_got, want_kind,
+			"ok" if c_ok else "bad", sw_back, sw_fwd, lu_back, lu_fwd,
+			moved, _hits - hits0, loss, dmg, live, "PASS" if pass_ok else "FAIL"])
+	print("[ATKPROBE] 三英雄普攻动作+弹道+命中 -> ", "PASS" if ok else "FAIL")
+
+
 func _attach_boss_ai() -> void:
 	if boss == null or not ResourceLoader.exists("res://scripts/boss_ai.gd"):
 		return
@@ -2211,6 +2360,8 @@ func _process(delta: float) -> void:
 		_bossfx_step(delta)
 	if _tgprobe_demo:
 		_tgprobe_step(delta)
+	if _atkdemo:
+		_atk_demo_step(delta)
 	if _bot:
 		_bot_step(delta)
 	elif _auto:
@@ -2273,7 +2424,7 @@ func _process(delta: float) -> void:
 
 
 func _hero_step(delta: float) -> void:
-	if _bossfx_demo or _tgprobe_demo:
+	if _bossfx_demo or _tgprobe_demo or _atkprobe_demo or _atkdemo:
 		return
 	# 摇杆一推，就完全交给玩家：不再自动贴脸（手游里"和我抢方向"是最难受的）
 	# 移动要有惯性。以前是 position += 摇杆 * 速度，零加速零减速，
@@ -2301,6 +2452,7 @@ func _hero_step(delta: float) -> void:
 	hero.face_to(tgt.position.x - hero.position.x)
 	if _atk_cd <= 0.0:
 		_atk_cd = atk_cd()
+		hero.swing(1.0)
 		_fire(hero, tgt)
 
 
@@ -2405,9 +2557,10 @@ func _spit(src: Unit, dmg: float) -> void:
 			"speed": 380.0,
 			"color": Color(0.40, 0.94, 0.96),
 			"glow": Color(0.70, 1.0, 1.0),
-			"radius": 5.4,
-			"trail": 22.0,
+			"radius": 7.2,
+			"trail": 0.0,
 			"arc": 26.0,
+			"kind": "glob",
 		})
 		if p != null and p.has_signal("impacted"):
 			p.impacted.connect(func(pos: Vector2, _t: Node) -> void:
@@ -2700,37 +2853,61 @@ func _nearest_enemy(from: Vector2, max_d: float) -> Unit:
 func _fire(src: Unit, tgt: Unit) -> void:
 	if tgt == null or not is_instance_valid(tgt):
 		return
-	var from := src.position + Vector2(0, -def_height(src) * 0.55)
+	var hd: Dictionary = Balance.HEROES.get(hero_id, {})
+	var dir := Vector2(src.facing, 0.0)
+	if dir.length() < 0.01:
+		dir = Vector2.RIGHT
+	var h := def_height(src)
+	# 出手点从"身前的手/武器尖"出发，而不是脚底中心：弹道一出来就在人前面
+	var from := src.position + Vector2(src.facing * 24.0, -h * 0.56)
 	var to := tgt.position + Vector2(0, -def_height(tgt) * 0.5)
-	# 装备改的是"看得见的东西"：弹道粗细、颜色、拖尾长度。
-	# 焦糖重刃 = 更粗更沉的金光；跳跳糖 = 更细更急，命中炸成一簇糖屑。
-	var col := Color(1.0, 0.78, 0.36)
-	var rad := 6.4
-	var trail := 26.0
+	# 三英雄三套弹道（数值来自 Balance.HEROES，装备再叠可见变化）：
+	#   star    星屑（芙蕾）  —— 粉白四芒星，轻微追踪
+	#   cleaver 重刃（布蕾）  —— 琥珀旋转月牙，慢而厚
+	#   dart    糖针（慕斯）  —— 青色细针，快而长尾
+	var kind: String = String(hd.get("proj_kind", "star"))
+	var col: Color = hd.get("proj_color", Color(1.0, 0.78, 0.36))
+	var glow: Color = hd.get("proj_glow", col.lightened(0.32))
+	var rad: float = float(hd.get("proj_radius", 6.4))
+	var trail: float = float(hd.get("proj_trail", 34.0))
+	var speed: float = float(hd.get("proj_speed", 1040.0))
+	var homing: float = float(hd.get("proj_homing", 2.0))
 	if _owned.has("blade"):
-		col = Color(1.0, 0.60, 0.20)
-		rad = 9.2
-		trail = 42.0
-	if _owned.has("pop"):
-		rad = maxf(rad - 1.4, 4.2)
+		# 焦糖重刃：更粗、更沉、往金色偏
+		rad += 2.2
 		trail += 10.0
+		speed = maxf(speed - 120.0, 720.0)
+		col = col.lerp(Color(1.0, 0.60, 0.20), 0.55)
+		glow = glow.lerp(Color(1.0, 0.82, 0.42), 0.5)
+	if _owned.has("pop"):
+		# 跳跳糖：更细更急
+		rad = maxf(rad - 1.2, 3.8)
+		trail += 8.0
+		speed += 80.0
+	var fx_info := {"kind": kind, "color": col, "glow": glow}
+	AttackFx.shot(self, from, dir, hero_id, fx_info)
 	Sfx.play_var("fire", -17.0, 0.07)
 	if _proj != null:
 		var p = _proj.spawn(self, {
 			"from": from,
 			"to": to,
 			"target": tgt,
-			"speed": 1100.0,
+			"speed": speed,
+			"homing": homing,
 			"color": col,
-			"kind": "bolt",
+			"glow": glow,
 			"radius": rad,
 			"trail": trail,
+			"kind": kind,
+			"life": 2.5,
 		})
 		if p != null and p.has_signal("impacted"):
+			_shots += 1
+			_last_shot_kind = kind
 			p.impacted.connect(func(pos, t): _on_hit(pos, t, src))
 		return
 	# 弹道模块没就绪时的退化表现，保证画面不断
-	Fx.burst(self, to, Color(1.0, 0.78, 0.36), 10, 200.0)
+	AttackFx.impact(self, to, dir, fx_info)
 	_on_hit(to, tgt, src)
 
 
@@ -2741,18 +2918,28 @@ func _on_hit(pos: Vector2, target: Node, src: Unit) -> void:
 	var u := target as Unit
 	if u.dead:
 		return
-	# 命中反馈链：闪白（take_hit 内部）→ 击退 → 飘字 → 溅射
+	# 命中反馈链：闪白（take_hit 内部）→ 击退 → 飘字 → 命中回响 → 溅射
 	var dmg := atk_dmg()
 	var killed := u.take_hit(dmg)
 	u.knock(u.position - src.position, 8.0)
 	DmgText.pop(self, pos + Vector2(0, -12), int(dmg), false)
 	Sfx.play_var("hit", -9.0, 0.08)
+	# 三位英雄各自的命中回响（星芒 / 重环 / 细环），装备再叠一层
+	var hd: Dictionary = Balance.HEROES.get(hero_id, {})
+	var fcol: Color = hd.get("proj_color", Color(1.0, 0.78, 0.36))
+	if _owned.has("blade"):
+		fcol = fcol.lerp(Color(1.0, 0.60, 0.20), 0.55)
+	var fdir := Vector2.RIGHT
+	if src != null and is_instance_valid(src):
+		var dv := pos - src.position
+		if dv.length() > 0.5:
+			fdir = dv.normalized()
+	AttackFx.impact(self, pos, fdir,
+		{"kind": String(hd.get("proj_kind", "star")), "color": fcol})
 	if _owned.has("blade"):
 		# 重刃：命中炸得更狠，多一圈冲击环
 		Fx.burst(self, pos, Color(1.0, 0.58, 0.20), 18, 285.0)
 		Fx.ring(self, pos, Color(1.0, 0.72, 0.32), 36.0, 0.22)
-	else:
-		Fx.burst(self, pos, Color(1.0, 0.55, 0.25), 11, 210.0)
 	if _owned.has("pop"):
 		# 跳跳糖：主目标身上炸出一簇糖屑，附近敌人吃 35% 溅射。
 		# 这一段让"买了跳跳糖"在清小兵时能被明显感觉到，而不只是攻速快一点。
@@ -2837,6 +3024,10 @@ func debug_state() -> Dictionary:
 		"brutes_alive": creeps.filter(func(c): return is_instance_valid(c) and not c.dead and c.kind == "brute").size(),
 		"units": units.slice(0, 3),
 		"hits": _hits,
+		"shots": _shots,
+		"last_shot_kind": _last_shot_kind,
+		"lunge": snappedf(hero._lunge_px, 0.01),
+		"swing": snappedf(hero._swing, 0.001),
 		"proj_ready": _proj != null,
 		"hud": hud != null,
 		"joy": [snappedf(_joy.x, 0.01), snappedf(_joy.y, 0.01)],

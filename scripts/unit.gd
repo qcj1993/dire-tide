@@ -45,6 +45,8 @@ var _sq := 1.0                   # 纵向压缩
 var _sq_impulse := 0.0           # 受击/落地的瞬时压缩
 var _bend_hit := 0.0             # 受击时整条身子被推开的横向弯曲（px），指数回落
 var _arm := 0.0                  # 上身的额外甩动（挥砍时手臂/武器那一下）
+var _lunge_px := 0.0             # 出手前冲位移（像素，乘 facing 作用于贴图，不改逻辑坐标）
+var _swing_tw: Tween = null      # 当前挥砍补间：连续出手时先杀掉旧的，避免叠加
 var _dying := false              # die() 只执行一次
 const FALLEN := -1.48            # 倒地角度（局部，实际世界角度再乘 facing）
 var _base_scale := Vector2.ONE    # 贴图原始缩放，pulse 的绝对基准
@@ -309,7 +311,7 @@ func _process(delta: float) -> void:
 	var step_bob: float = absf(sin(_phase)) * 2.4 * gait
 	# 击退衰减：只挪贴图，不改 position，避免和推挤/寻路互相拉扯
 	_knock = _knock.lerp(Vector2.ZERO, clampf(delta * 11.0, 0.0, 1.0))
-	_sprite.position.x = _knock.x
+	_sprite.position.x = _knock.x + _lunge_px * facing
 	_sprite.position.y = -def["height"] * 0.5 + sin(_t * 2.1) * bob + step_bob + _knock.y
 
 	# 挤压反馈必须时间驱动，不能用 tween。
@@ -388,22 +390,34 @@ func _apply_motion(delta: float, gait: float) -> void:
 			_mat.set_shader_parameter("sugar", 0.0)
 
 
-func swing(power: float = 1.0) -> void:
-	# 挥砍：先用一个反向小角度"拉弓"，再快速甩出去，最后回正。
-	# 有没有这一段，就是"站着放技能"和"在打人"的区别。
-	if dead or _mat == null:
+func swing(power: float = 1.0, lunge: float = 1.0) -> void:
+	# 挥砍：先往后收（拉弓）→ 快速甩出去（倾角 + 手臂前甩 + 前冲）→ 回正。
+	# 有没有这一段，就是"站着发光"和"在打人"的区别：
+	#   _swing 驱动整个身子的倾角（着色器绕脚底旋转），
+	#   _arm   让上半身/武器比身子多甩出去一截，
+	#   _lunge 让贴图整体向前冲 9px 再弹回（不改 position，不会和碰撞/寻路打架）。
+	if dead:
 		return
+	if _swing_tw != null and _swing_tw.is_valid():
+		_swing_tw.kill()
 	var t := create_tween()
+	_swing_tw = t
 	t.set_parallel(true)
-	t.tween_property(self, "_swing", -0.26 * power, 0.07)
-	# 手臂比身子早半个身位动、也早收：拉弓时往回抽，甩出去时冲在前面
-	t.tween_property(self, "_arm", -float(def["height"]) * 0.06 * power, 0.06)
-	t.chain().tween_property(self, "_swing", 0.52 * power, 0.09)\
+	# 收势 0.06s：后仰、手臂后抽、脚下往后缩
+	t.tween_property(self, "_swing", -0.24 * power, 0.06)
+	t.tween_property(self, "_arm", -float(def["height"]) * 0.07 * power, 0.06)
+	t.tween_property(self, "_lunge_px", -2.8 * power * lunge, 0.06)
+	# 出手 0.08s：身子上甩 + 手臂再超前甩一截 + 前冲
+	t.chain().tween_property(self, "_swing", 0.56 * power, 0.08)\
 		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	t.tween_property(self, "_arm", float(def["height"]) * 0.16 * power, 0.09)\
+	t.tween_property(self, "_arm", float(def["height"]) * 0.18 * power, 0.08)\
 		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	t.tween_property(self, "_lunge_px", 9.5 * power * lunge, 0.08)\
+		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	# 收势回正（BACK 带一点过冲再稳下来）
 	t.chain().tween_property(self, "_swing", 0.0, 0.17).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	t.tween_property(self, "_arm", 0.0, 0.17).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	t.tween_property(self, "_lunge_px", 0.0, 0.17).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
 
 func _step_dust(gait: float) -> void:
@@ -481,6 +495,9 @@ func die() -> void:
 	if _mark != null:
 		_mark.visible = false
 	# 最后一口气：往身后再滑半步，配合横向弯曲，落地才不显得"原地趴下"
+	if _swing_tw != null and _swing_tw.is_valid():
+		_swing_tw.kill()
+	_lunge_px = 0.0
 	_knock += Vector2(-facing * 9.0, -4.0)
 	_sq_impulse = 0.0
 	_flash = 0.85

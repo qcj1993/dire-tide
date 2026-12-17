@@ -57,7 +57,7 @@ func _process(delta: float) -> void:
 func _grab(t: float) -> void:
 	await RenderingServer.frame_post_draw
 	var img := get_viewport().get_texture().get_image()
-	var path := "%s/%s_t%04.1f.png" % [_out_dir, _tag, t]
+	var path := "%s/%s_t%05.2f.png" % [_out_dir, _tag, t]
 	var err := img.save_png(path)
 	print("[SHOT] ", path, "  err=", err)
 
