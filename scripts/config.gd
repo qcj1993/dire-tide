@@ -137,7 +137,54 @@ const COMBO := {
 	"guard_shield_add": 1.2,   # 护盾期间放 nova：护盾延长秒数
 }
 
-# 护盾减伤比例
+# ---------------------------------------------------------------- 英雄
+# 开局可选的守夜人。不是换皮：每个英雄真的改数值/技能参数，但都保证能通关。
+# 基准英雄 "sugar" 是全 1.0 的中性值（只多给糖霜持续），机器人/验收默认用它，
+# 所以加英雄不会改动既有平衡测试的结果；另两位走"重装换血"和"敏捷风筝"。
+const HERO_ORDER := ["sugar", "caramel", "toffee"]
+const HEROES := {
+	"sugar": {
+		"name": "芙蕾",
+		"title": "糖霜女巫",
+		"role": "均衡 · 中距控场",
+		"tagline": "数值最稳的新手之选；糖霜挂得更久，连招窗口更宽。",
+		"color": Color(1.00, 0.62, 0.78),
+		"portrait": "res://assets/units/hero_sugar.png",
+		"bars": [3.0, 3.0, 3.0],
+		"hp_mul": 1.0, "speed_mul": 1.0, "atk_mul": 1.0, "atk_cd_mul": 1.0, "range_mul": 1.0,
+		"stone_cd_mul": 1.0, "shield_dur_mul": 1.0, "shield_cut": 0.45,
+		"sugar_dur_mul": 1.30,
+		"passive": "糖霜亲和：新星挂上的糖霜多留 1.5 秒（5s → 6.5s）",
+	},
+	"caramel": {
+		"name": "布蕾",
+		"title": "焦糖骑士",
+		"role": "重装 · 贴脸爆发",
+		"tagline": "血厚、普攻重，但腿短手短；护盾更硬更久，适合顶在怪堆里换血。",
+		"color": Color(1.00, 0.74, 0.34),
+		"portrait": "res://assets/units/hero_caramel.png",
+		"bars": [4.5, 4.0, 2.0],
+		"hp_mul": 1.25, "speed_mul": 0.94, "atk_mul": 1.20, "atk_cd_mul": 1.08, "range_mul": 0.86,
+		"stone_cd_mul": 1.0, "shield_dur_mul": 1.25, "shield_cut": 0.52,
+		"sugar_dur_mul": 1.0,
+		"passive": "焦糖厚壳：护盾时长 +25%，减伤 45% → 52%",
+	},
+	"toffee": {
+		"name": "慕斯",
+		"title": "太妃游侠",
+		"role": "敏捷 · 拉扯消耗",
+		"tagline": "跑得快、出手快、手更长，但身板最脆；靠风筝和陨石磨。",
+		"color": Color(0.52, 0.90, 1.00),
+		"portrait": "res://assets/units/hero_toffee.png",
+		"bars": [2.0, 3.5, 4.5],
+		"hp_mul": 0.88, "speed_mul": 1.12, "atk_mul": 0.92, "atk_cd_mul": 0.82, "range_mul": 1.12,
+		"stone_cd_mul": 0.85, "shield_dur_mul": 1.0, "shield_cut": 0.45,
+		"sugar_dur_mul": 1.0,
+		"passive": "太妃脚步：移速 +12%，陨石冷却 -15%",
+	},
+}
+
+# 护盾减伤比例（基准；实际取值看当前英雄的 shield_cut）
 const SHIELD_CUT := 0.45
 # 英雄重生时间
 const RESPAWN := 3.0

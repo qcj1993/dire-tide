@@ -17,6 +17,8 @@ signal skill_pressed(idx: int)   # 0=普攻 1..3=技能
 signal item_buy(id: String)      # 点了商店里某件装备
 signal pause_pressed             # 点了暂停键
 signal resume_pressed            # 暂停遮罩上点了"继续"
+signal hero_pick(id: String)      # 选人界面点了某张英雄卡（实时预览）
+signal start_pressed(id: String)  # 选人界面点了「开始守夜」
 
 # ---- 布局（按实际视口重算，不写死 1280） ----
 var _w := 1280.0
@@ -47,6 +49,27 @@ var _restarting := false         # 「再来一局」已经提交重开：同帧
 const RESTART_TOUCH_GUARD_MS := 300
 static var _restart_guard_until_ms := 0
 static var _restart_guard_pending := false
+static var _resume_after_restart := false   # 「再来一局」：下一局直接开打（沿用上次英雄），别再回选人
+static var _restart_to_menu := false         # 暂停页「返回选人」：重开后回到选人界面
+
+# ---- 英雄 / 图鉴 / 菜单状态 ----
+var _menu_open := false
+var _menu_sel := "sugar"          # 选人界面当前高亮的英雄
+var _codex_open := false          # 招式说明（可从选人界面或暂停页打开）
+var _hero_id := "sugar"           # 当前英雄（画血条/按钮配色时同步）
+var _menu_layer: Control
+var _codex_layer: Control
+var _menu_cards: Array[Rect2] = []
+var _menu_start_btn := Rect2()
+var _menu_codex_btn := Rect2()
+var _codex_panel := Rect2()
+var _codex_close_btn := Rect2()
+var _pause_codex_btn := Rect2()
+var _pause_menu_btn := Rect2()
+var _menu_card_s := 1.0
+var _menu_title_y := 0.0
+var _menu_tick := 0.0
+var _hero_tex_cache := {}
 ## 设置类按钮（暂停/静音/糖铺）是按下即触发，卡顿时连点两下会把开关立刻翻回去：
 ## 双击暂停键=刚暂停就恢复、双击静音=等于没点、双击糖铺=闪开又关。同键 260ms 内去抖。
 const SETTINGS_TAP_GUARD_MS := 260
@@ -190,6 +213,11 @@ func _ready() -> void:
 	# 结算卡必须压在所有层之上（含商店），否则赢了还能看见技能键在闪
 	_result_layer = _add_layer()
 	_result_layer.draw.connect(_draw_result)
+	# 选人 / 图鉴压在结算与暂停之上：开局先选英雄，暂停里也能翻招式说明
+	_menu_layer = _add_layer()
+	_menu_layer.draw.connect(_draw_menu)
+	_codex_layer = _add_layer()
+	_codex_layer.draw.connect(_draw_codex)
 
 	# CanvasLayer 收不到 NOTIFICATION_RESIZED，用 viewport 的 size_changed
 	var vp := get_viewport()
@@ -275,6 +303,7 @@ func _layout_size(sz: Vector2) -> void:
 
 	_read_safe_area()
 	_layout_result()
+	_layout_menu()
 	_joy_base_r = m * 0.128
 	_joy_knob_r = _joy_base_r * 0.38
 	_joy_home = Vector2(_pad_l + _w * 0.155, _h - _pad_b - _h * 0.225)
@@ -440,9 +469,29 @@ func _press(idx: int, pos: Vector2) -> void:
 	# 刚重开的新局静默窗：双击「再来一局」的第二下不能变成起杆/技能。
 	if Time.get_ticks_msec() < _restart_guard_until_ms:
 		return
+	# 招式说明盖在最上面：开着时只认「知道了」，其他点击全部吃掉
+	if _codex_open:
+		if _codex_close_btn.has_point(pos):
+			_codex_open = false
+			_codex_layer.queue_redraw()
+			_menu_layer.queue_redraw()
+			Sfx.play("buy", -8.0, 0.9)
+		return
+	# 选人界面：只认英雄卡 / 技能说明 / 开始守夜
+	if _menu_open:
+		_press_menu(pos)
+		return
 	# 暂停遮罩开着时，整屏只认"继续"。这一条必须在最前面：
 	# 遮罩下面就是技能键和摇杆，漏一个过去就是"暂停了还在放大招"。
 	if _paused_ui:
+		# 暂停页上的两个按钮：先于"点任意处继续"，否则永远点不开
+		if _pause_codex_btn.has_point(pos):
+			Sfx.play("buy", -8.0, 0.95)
+			open_codex(true)
+			return
+		if _pause_menu_btn.has_point(pos):
+			_return_to_menu()
+			return
 		# 暂停键本身在 260ms 内的重复点击不当"继续"：双击暂停键不该刚停就弹回来。
 		# 点别的位置立刻恢复，不受影响。
 		if settings_hit(pos) == "pause" \
@@ -687,6 +736,7 @@ func _restart() -> void:
 		return
 	_restarting = true
 	Hud._restart_guard_pending = true
+	Hud._resume_after_restart = true
 	# 重开前必须把时间倍率拉回来：结算时的 0.35 倍慢动作如果漏了，
 	# 下一局会一直像在糖浆里走路，而且没人会觉得是 bug、只会觉得"卡"
 	Engine.time_scale = 1.0
@@ -711,6 +761,8 @@ func hide_hint() -> void:
 
 
 func _draw_hint() -> void:
+	if _menu_open:
+		return
 	if _hint_txt.is_empty() or _hint_dur <= 0.0:
 		return
 	# 进场 0.18s 淡入、退场 0.45s 淡出；卡在 alpha=1 时不做无谓重绘
@@ -742,6 +794,14 @@ func _draw_hint() -> void:
 
 
 func _process(delta: float) -> void:
+	# 选人界面：不冻结场景渲染，但只需要 20fps 的选中呼吸，不必每帧重画整张菜单
+	if _menu_open:
+		_menu_tick += delta
+		if _menu_tick >= 0.05:
+			_menu_tick = 0.0
+			if not _codex_open:
+				_menu_layer.queue_redraw()
+		return
 	# 暂停中不推进任何 HUD 动画：冷却扇、狂暴呼吸、提示条都该"冻住"，
 	# 否则回来时冷却已经转完了，等于暂停偷了技能时间。
 	if _paused_ui:
@@ -775,6 +835,8 @@ func _process(delta: float) -> void:
 
 # ---------------------------------------------------------------- 绘制：摇杆
 func _draw_joy() -> void:
+	if _menu_open:
+		return
 	var c := _draw_joy_target()
 	var live := _joy_index != -2
 	var a := 1.0 if live else 0.52
@@ -824,6 +886,8 @@ func _draw_joy_target() -> Vector2:
 
 # ---------------------------------------------------------------- 绘制：技能键
 func _draw_buttons() -> void:
+	if _menu_open:
+		return
 	for i in _btn_centers.size():
 		var c := _btn_centers[i]
 		var r := _btn_radii[i]
@@ -942,6 +1006,8 @@ func _draw_symbol(c: Vector2, r: float, idx: int, ready: bool) -> void:
 
 # ---------------------------------------------------------------- 绘制：英雄血
 func _draw_hp() -> void:
+	if _menu_open:
+		return
 	var x := 30.0 + _pad_l
 	var y := 30.0 + _pad_t
 	# 别贪宽：这卡片的右端必须留在 Boss 血条左端（(1280-520)/2=380）之内，
@@ -1038,6 +1104,8 @@ func _draw_hp() -> void:
 
 # ---------------------------------------------------------------- 绘制：Boss 血
 func _draw_boss() -> void:
+	if _menu_open:
+		return
 	if _boss_max <= 0.0 or _boss_hp <= 0.0:
 		return
 	var bar_w := minf(_w * 0.40, 520.0)
@@ -1115,6 +1183,8 @@ func _draw_boss() -> void:
 
 # ---------------------------------------------------------------- 绘制：糖铺
 func _draw_shop() -> void:
+	if _menu_open:
+		return
 	var f := ThemeDB.fallback_font
 	var r := _shop_btn_r
 	var c := _shop_btn_c
@@ -1362,6 +1432,8 @@ func _fit_font(f: Font, txt: String, base: int, min_size: int, max_w: float) -> 
 
 
 func _draw_result() -> void:
+	if _menu_open:
+		return
 	if _result == 0 or _res_t <= 0.001:
 		return
 	if _res_card.size.x <= 1.0:
@@ -1542,6 +1614,8 @@ func _draw_result_wide(card: Rect2, a: float, s: float, rows: Array,
 ## 压暗整屏是必要的：只冻结画面而不给任何提示，玩家会以为是卡死/掉帧。
 ## 交互上整屏都能点（"继续"），不做小按钮——暂停时玩家的手指是随便落下的。
 func _draw_pause() -> void:
+	if _menu_open:
+		return
 	if not _paused_ui:
 		return
 	var f := ThemeDB.fallback_font
@@ -1564,9 +1638,14 @@ func _draw_pause() -> void:
 	_pause_layer.draw_line(Vector2(cx - u * 0.10, cy + u * 0.042),
 		Vector2(cx + u * 0.10, cy + u * 0.042),
 		Color(C_EDGE_DIM.r, C_EDGE_DIM.g, C_EDGE_DIM.b, 0.55), 1.4, true)
-	_pause_layer.draw_string(f, Vector2(cx - _w * 0.5, cy + u * 0.100), "点任意位置继续 · 本局已冻结",
+	_pause_layer.draw_string(f, Vector2(cx - _w * 0.5, cy + u * 0.094), "点任意位置继续 · 本局已冻结",
 		HORIZONTAL_ALIGNMENT_CENTER, _w, int(u * 0.026),
 		Color(C_TEXT.r, C_TEXT.g, C_TEXT.b, 0.70))
+	# 暂停页两个入口：局内忘了连招能查，想换人也能直接回选人
+	var ps := u / 720.0
+	if _pause_codex_btn.size.x > 1.0:
+		_draw_ui_button(_pause_layer, _pause_codex_btn, "查看招式说明", true, ps)
+		_draw_ui_button(_pause_layer, _pause_menu_btn, "返回选人", false, ps)
 
 
 ## 由 game 调用：暂停开关变化时同步遮罩与右上角图标。
@@ -1576,6 +1655,508 @@ func set_paused_ui(v: bool) -> void:
 	_paused_ui = v
 	_pause_layer.queue_redraw()
 	_shop_layer.queue_redraw()
+
+
+# ================================================================ 英雄选择 & 招式说明
+## 选人/图鉴的几何全部由安全区与 _ui_scale() 推出：
+##   16:9  三张 288×384 卡；
+##   4:3   整体 ×1.12，卡更高、字更大，不缩成中间一小块；
+##   长屏  卡间空隙自己撑开，始终在安全区里居中。
+func _layout_menu() -> void:
+	if _w <= 1.0 or _h <= 1.0:
+		return
+	var s := _ui_scale() / 720.0
+	var l := _pad_l
+	var t := _pad_t
+	var r := _w - _pad_r
+	var b := _h - _pad_b
+	var cw := maxf(r - l, 1.0)
+	var ch := maxf(b - t, 1.0)
+	var cx := l + cw * 0.5
+	var gap := 20.0 * s
+	var side := 14.0 * s
+	var card_w := minf(288.0 * s, (cw - side * 2.0 - gap * 2.0) / 3.0)
+	var card_h := clampf(ch - 232.0 * s, 250.0 * s, 384.0 * s)
+	var total := card_w * 3.0 + gap * 2.0
+	var x0 := cx - total * 0.5
+	_menu_card_s = s
+	_menu_title_y = t + 48.0 * s
+	var cards_y := t + 104.0 * s + maxf(0.0, (ch - 232.0 * s - card_h) * 0.30)
+	_menu_cards.clear()
+	for i in 3:
+		_menu_cards.append(Rect2(x0 + float(i) * (card_w + gap), cards_y, card_w, card_h))
+
+	var btn_h := clampf(56.0 * s, 44.0, 62.0)
+	var start_w := minf(264.0 * s, cw * 0.46)
+	var codex_w := minf(170.0 * s, cw * 0.30)
+	var bgap := 14.0 * s
+	var gx := cx - (start_w + codex_w + bgap) * 0.5
+	var by := b - 22.0 * s - btn_h
+	_menu_codex_btn = Rect2(gx, by + (btn_h - 46.0 * s) * 0.5, codex_w, 46.0 * s)
+	_menu_start_btn = Rect2(gx + codex_w + bgap, by, start_w, btn_h)
+
+	# 招式说明面板
+	var cdx_w := minf(970.0 * s, cw - 30.0 * s)
+	var cdx_h := minf(520.0 * s, ch - 24.0 * s)
+	_codex_panel = Rect2(cx - cdx_w * 0.5, t + ch * 0.5 - cdx_h * 0.5, cdx_w, cdx_h)
+	_codex_close_btn = Rect2(cx - 92.0 * s, _codex_panel.end.y - 56.0 * s, 184.0 * s, 42.0 * s)
+
+	# 暂停页的两个按钮：左「查看招式说明」右「返回选人」
+	var u := _ui_scale()
+	var pcy := t + ch * 0.5
+	_pause_codex_btn = Rect2(cx - 184.0 * s, pcy + u * 0.140, 176.0 * s, 46.0 * s)
+	_pause_menu_btn = Rect2(cx + 8.0 * s, pcy + u * 0.140, 176.0 * s, 46.0 * s)
+
+
+func open_menu(sel_id: String = "sugar") -> void:
+	_menu_open = true
+	_menu_sel = sel_id if Balance.HEROES.has(sel_id) else "sugar"
+	_hero_id = _menu_sel
+	_codex_open = false
+	release_all_touches()
+	_layout_menu()
+	_menu_layer.queue_redraw()
+	_codex_layer.queue_redraw()
+
+
+func close_menu() -> void:
+	_menu_open = false
+	_codex_open = false
+	_menu_layer.queue_redraw()
+	_codex_layer.queue_redraw()
+	for l: Control in [_joy_layer, _btn_layer, _boss_layer, _hp_layer, _shop_layer, _hint_layer, _pause_layer]:
+		if l != null:
+			l.queue_redraw()
+
+
+## 由 game 调用：切换当前英雄（选人预览或开局生效）
+func set_hero(id: String) -> void:
+	_hero_id = id
+	if _menu_open:
+		_menu_sel = id
+		_menu_layer.queue_redraw()
+
+
+func open_codex(v: bool) -> void:
+	_codex_open = v
+	_codex_layer.queue_redraw()
+	_menu_layer.queue_redraw()
+
+
+func _press_menu(pos: Vector2) -> void:
+	for i in _menu_cards.size():
+		if _menu_cards[i].has_point(pos):
+			var id := String(Balance.HERO_ORDER[i])
+			if _menu_sel != id:
+				_menu_sel = id
+				_hero_id = id
+				Sfx.play("buy", -7.0, 1.12)
+				hero_pick.emit(id)
+			_menu_layer.queue_redraw()
+			return
+	if _menu_codex_btn.has_point(pos):
+		open_codex(true)
+		Sfx.play("buy", -9.0, 0.95)
+		return
+	if _menu_start_btn.has_point(pos):
+		Sfx.play("buy", -7.5, 0.9)
+		start_pressed.emit(_menu_sel)
+		return
+
+
+func _hero_tex(id: String) -> Texture2D:
+	if _hero_tex_cache.has(id):
+		return _hero_tex_cache[id]
+	var path := String(Balance.HEROES.get(id, {}).get("portrait", ""))
+	var tex: Texture2D = load(path) if path != "" and ResourceLoader.exists(path) else null
+	_hero_tex_cache[id] = tex
+	return tex
+
+
+## 统一的主/次按钮：主按钮琥珀实底 + 顶部受光 + 双线边；次按钮深底细边。
+func _draw_ui_button(layer: CanvasItem, rc: Rect2, txt: String, hot: bool, s: float, col: Color = C_WARM) -> void:
+	var f := ThemeDB.fallback_font
+	if hot:
+		layer.draw_rect(rc.grow(1.5), Color(col.r, col.g, col.b, 0.16), false, 3.0)
+		layer.draw_rect(rc, Color(0.21, 0.132, 0.055, 0.97))
+		layer.draw_rect(Rect2(rc.position.x + 2.0, rc.position.y + 2.0, rc.size.x - 4.0, rc.size.y * 0.44),
+			Color(1.0, 0.86, 0.58, 0.10))
+		layer.draw_rect(rc, col, false, 2.2)
+		layer.draw_rect(rc.grow(-5.0), Color(col.r, col.g, col.b, 0.35), false, 1.0)
+		layer.draw_line(Vector2(rc.position.x + 12.0, rc.position.y + 2.4),
+			Vector2(rc.end.x - 12.0, rc.position.y + 2.4), Color(1.0, 0.94, 0.76, 0.45), 1.4)
+		var fs := int(clampf(rc.size.y * 0.34, 13.0, 22.0))
+		layer.draw_string(f, Vector2(rc.position.x, rc.position.y + rc.size.y * 0.5 + fs * 0.36),
+			txt, HORIZONTAL_ALIGNMENT_CENTER, rc.size.x, fs, Color(1.0, 0.94, 0.82, 1.0))
+	else:
+		layer.draw_rect(rc, Color(0.105, 0.088, 0.068, 0.94))
+		layer.draw_rect(rc, Color(C_EDGE_DIM.r, C_EDGE_DIM.g, C_EDGE_DIM.b, 0.95), false, 1.8)
+		layer.draw_rect(rc.grow(-4.0), Color(C_EDGE_DIM.r, C_EDGE_DIM.g, C_EDGE_DIM.b, 0.30), false, 1.0)
+		var fs2 := int(clampf(rc.size.y * 0.32, 12.0, 19.0))
+		layer.draw_string(f, Vector2(rc.position.x, rc.position.y + rc.size.y * 0.5 + fs2 * 0.36),
+			txt, HORIZONTAL_ALIGNMENT_CENTER, rc.size.x, fs2, Color(0.94, 0.85, 0.66, 0.96))
+
+
+func _wrap_text(font: Font, txt: String, max_w: float, fsize: int) -> Array[String]:
+	var lines: Array[String] = []
+	var cur := ""
+	var no_head := "，。；：、！？）」』%"
+	for ch in txt:
+		if ch == "\n":
+			lines.append(cur)
+			cur = ""
+			continue
+		if cur != "" and font.get_string_size(cur + ch, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize).x > max_w:
+			if no_head.contains(ch):
+				cur += ch
+				lines.append(cur)
+				cur = ""
+			else:
+				lines.append(cur)
+				cur = ch
+		else:
+			cur += ch
+	if cur != "":
+		lines.append(cur)
+	return lines
+
+
+func _draw_menu() -> void:
+	if not _menu_open:
+		return
+	var L := _menu_layer
+	var f := ThemeDB.fallback_font
+	var s := _menu_card_s
+	var l := _pad_l
+	var t := _pad_t
+	var r := _w - _pad_r
+	var b := _h - _pad_b
+	var cw := r - l
+	var cx := l + cw * 0.5
+	var sel_hd: Dictionary = Balance.HEROES[_menu_sel]
+	var sel_col: Color = sel_hd["color"]
+
+	# 遮罩：压暗世界但不盖死——背后的宴会厅/主角还看得见
+	L.draw_rect(Rect2(0, 0, _w, _h), Color(0.020, 0.024, 0.022, 0.70))
+	# 顶部压深一条，标题才不会被背后的灯火抢掉
+	L.draw_rect(Rect2(0, 0, _w, _pad_t + 128.0 * s), Color(0.012, 0.014, 0.013, 0.50))
+	L.draw_rect(Rect2(0, _menu_cards[0].end.y if _menu_cards.size() > 0 else 0, _w,
+		_h - (_menu_cards[0].end.y if _menu_cards.size() > 0 else 0)),
+		Color(0.012, 0.014, 0.013, 0.34))
+
+	L.draw_string(f, Vector2(l, _menu_title_y), "选择你的守夜人",
+		HORIZONTAL_ALIGNMENT_CENTER, cw, int(32.0 * s), Color(0.98, 0.91, 0.76, 1.0))
+	L.draw_string(f, Vector2(l, _menu_title_y + 25.0 * s),
+		"三位守夜人：数值、技能手感与配色各不相同 · 选定后开始本局",
+		HORIZONTAL_ALIGNMENT_CENTER, cw, int(13.0 * s), Color(0.74, 0.69, 0.58, 0.92))
+	# 标题两侧的小装饰线
+	var ty0 := _menu_title_y - 10.0 * s
+	var half := minf(cw * 0.5, 150.0 * s) + 70.0 * s
+	L.draw_line(Vector2(cx - half - 120.0 * s, ty0), Vector2(cx - 150.0 * s, ty0),
+		Color(C_EDGE.r, C_EDGE.g, C_EDGE.b, 0.45), 1.2, true)
+	L.draw_line(Vector2(cx + 150.0 * s, ty0), Vector2(cx + half + 120.0 * s, ty0),
+		Color(C_EDGE.r, C_EDGE.g, C_EDGE.b, 0.45), 1.2, true)
+
+	for i in _menu_cards.size():
+		_draw_hero_card(L, _menu_cards[i], String(Balance.HERO_ORDER[i]), _menu_sel == Balance.HERO_ORDER[i], s)
+
+	# 底部：当前英雄的一句话 + 技能速览 + 两个按钮
+	var cards_bottom: float = _menu_cards[0].end.y if _menu_cards.size() > 0 else t + 480.0 * s
+	var zone_top := cards_bottom
+	var zone_bot := _menu_start_btn.position.y
+	var tag_y := zone_top + (zone_bot - zone_top) * 0.34
+	var tag := "已选 %s · %s　%s" % [sel_hd["name"], sel_hd["title"], sel_hd["tagline"]]
+	var tag_fs := _fit_font(f, tag, int(14.0 * s), int(10.0 * s), cw - 48.0 * s)
+	# 英雄色圆点 + 文字（居中整行）
+	var tag_w := f.get_string_size(tag, HORIZONTAL_ALIGNMENT_LEFT, -1, tag_fs).x
+	L.draw_circle(Vector2(cx - tag_w * 0.5 - 12.0 * s, tag_y - 4.0 * s), 4.2 * s,
+		Color(sel_col.r, sel_col.g, sel_col.b, 0.95))
+	L.draw_string(f, Vector2(l, tag_y), tag, HORIZONTAL_ALIGNMENT_CENTER, cw, tag_fs,
+		Color(0.92, 0.88, 0.78, 0.96))
+	var sk_line := "招式：糖霜新星 · 糖玻璃护盾 · 焦糖陨石　｜　右下大键普攻，三个小键放技能"
+	L.draw_string(f, Vector2(l, tag_y + 19.0 * s), sk_line, HORIZONTAL_ALIGNMENT_CENTER, cw,
+		int(11.5 * s), Color(0.70, 0.66, 0.56, 0.88))
+
+	_draw_ui_button(L, _menu_codex_btn, "技能说明", false, s)
+	_draw_ui_button(L, _menu_start_btn, "开始守夜 · %s" % sel_hd["name"], true, s)
+
+
+func _draw_hero_card(L: CanvasItem, rc: Rect2, id: String, sel: bool, s: float) -> void:
+	var f := ThemeDB.fallback_font
+	var hd: Dictionary = Balance.HEROES[id]
+	var col: Color = hd["color"]
+	var pad_x := 18.0 * s
+	if sel:
+		# 呼吸外发光：20fps 刷新，幅度很小，只用来把选中卡从三张里托出来
+		var breath := 0.06 + 0.035 * sin(_menu_tick * 2.2 + Time.get_ticks_msec() * 0.003)
+		for k in 3:
+			L.draw_rect(rc.grow(2.5 + float(k) * 3.5), Color(col.r, col.g, col.b, breath / float(k + 1) * 1.6),
+				false, 3.0)
+		L.draw_rect(rc, Color(0.094, 0.081, 0.064, 0.97))
+		_draw_panel_frame(L, rc, 1.0, Color(col.r, col.g, col.b, 0.98))
+	else:
+		L.draw_rect(rc, Color(0.056, 0.050, 0.043, 0.92))
+		L.draw_rect(rc, Color(C_EDGE_DIM.r, C_EDGE_DIM.g, C_EDGE_DIM.b, 0.78), false, 1.4)
+		L.draw_rect(Rect2(rc.position.x + 2.0, rc.position.y + 2.0, rc.size.x - 4.0, 1.6),
+			Color(1.0, 0.86, 0.60, 0.10))
+	# 卡顶英雄色带
+	L.draw_rect(Rect2(rc.position.x + 2.0, rc.position.y + 2.0, rc.size.x - 4.0, 3.0 * s),
+		Color(col.r, col.g, col.b, 0.95 if sel else 0.50))
+
+	# ---- 立绘 + 背光 + 圆台 ----
+	var px := rc.position.x + rc.size.x * 0.5
+	var port_top := rc.position.y + 14.0 * s
+	var port_h := rc.size.y * 0.385
+	var tex := _hero_tex(id)
+	var glow_c := Vector2(px, port_top + port_h * 0.52)
+	for k in 4:
+		L.draw_circle(glow_c, (56.0 - float(k) * 11.0) * s,
+			Color(col.r, col.g, col.b, (0.060 if sel else 0.030) * (1.0 + float(k) * 0.25)))
+	# 圆台
+	L.draw_set_transform(Vector2(px, port_top + port_h - 2.0 * s), 0.0, Vector2(1.0, 0.26))
+	L.draw_circle(Vector2.ZERO, 66.0 * s, Color(0.020, 0.020, 0.018, 0.82))
+	L.draw_arc(Vector2.ZERO, 66.0 * s, 0.0, TAU, 44, Color(col.r, col.g, col.b, 0.72 if sel else 0.35),
+		2.4 if sel else 1.8, true)
+	L.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	if tex != null:
+		var th := port_h * 0.94
+		var aspect := float(tex.get_width()) / maxf(1.0, float(tex.get_height()))
+		var tw := th * aspect
+		var maxw := rc.size.x - 44.0 * s
+		if tw > maxw:
+			tw = maxw
+			th = tw / aspect
+		L.draw_texture_rect(tex, Rect2(px - tw * 0.5, port_top + port_h - th, tw, th), false,
+			Color(1, 1, 1, 1.0 if sel else 0.80))
+
+	# ---- 名字 / 称号 ----
+	var ny := port_top + port_h + 31.0 * s
+	L.draw_string(f, Vector2(rc.position.x, ny), String(hd["name"]),
+		HORIZONTAL_ALIGNMENT_CENTER, rc.size.x, int(25.0 * s),
+		Color(0.97, 0.92, 0.80, 1.0 if sel else 0.84))
+	L.draw_string(f, Vector2(rc.position.x, ny + 21.0 * s),
+		"%s ｜ %s" % [hd["title"], hd["role"]], HORIZONTAL_ALIGNMENT_CENTER, rc.size.x,
+		int(11.5 * s), Color(col.r, col.g, col.b, 0.95 if sel else 0.70))
+	# 分隔线
+	var div_y := ny + 33.0 * s
+	L.draw_line(Vector2(rc.position.x + pad_x, div_y), Vector2(rc.end.x - pad_x, div_y),
+		Color(C_EDGE_DIM.r, C_EDGE_DIM.g, C_EDGE_DIM.b, 0.55), 1.0, true)
+
+	# ---- 三维条形：生存 / 输出 / 机动 ----
+	var sy := div_y + 17.0 * s
+	var labels := ["生存", "输出", "机动"]
+	var vals: Array = hd["bars"]
+	var lfs := int(11.0 * s)
+	var bar_x := rc.position.x + pad_x + 36.0 * s
+	var bar_w := rc.size.x - pad_x * 2.0 - 36.0 * s
+	for k in 3:
+		var yy := sy + float(k) * 17.0 * s
+		L.draw_string(f, Vector2(rc.position.x + pad_x, yy + 8.5 * s), labels[k],
+			HORIZONTAL_ALIGNMENT_LEFT, -1, lfs, Color(0.78, 0.72, 0.60, 0.92))
+		L.draw_rect(Rect2(bar_x, yy + 1.0 * s, bar_w, 6.0 * s), Color(0.018, 0.018, 0.016, 0.80))
+		var ratio := clampf(float(vals[k]) / 5.0, 0.0, 1.0)
+		L.draw_rect(Rect2(bar_x, yy + 1.0 * s, bar_w * ratio, 6.0 * s),
+			Color(col.r, col.g, col.b, 0.92 if sel else 0.68))
+		L.draw_rect(Rect2(bar_x, yy + 1.0 * s, bar_w * ratio, 2.0 * s), Color(1, 1, 1, 0.22))
+
+	# ---- 被动：自动换行，放不下就把字号逐级缩小，不溢出卡片 ----
+	var py2 := sy + 3.0 * 17.0 * s + 12.0 * s
+	L.draw_string(f, Vector2(rc.position.x + pad_x, py2), "被动",
+		HORIZONTAL_ALIGNMENT_LEFT, -1, int(11.0 * s), Color(C_WARM.r, C_WARM.g, C_WARM.b, 0.95))
+	var max_w := rc.size.x - pad_x * 2.0
+	var rest := rc.end.y - (py2 + 15.0 * s) - 8.0 * s
+	var pfs := int(11.5 * s)
+	var lines: Array[String] = []
+	while pfs >= int(9.0 * s):
+		lines = _wrap_text(f, String(hd["passive"]), max_w, pfs)
+		if float(lines.size()) * float(pfs) * 1.42 <= rest:
+			break
+		pfs -= 1
+	var ly := py2 + 15.0 * s + float(pfs) * 0.95
+	for ln in lines:
+		L.draw_string(f, Vector2(rc.position.x + pad_x, ly), ln, HORIZONTAL_ALIGNMENT_LEFT, -1, pfs,
+			Color(0.86, 0.82, 0.72, 0.95))
+		ly += float(pfs) * 1.42
+
+	# 选中角标
+	if sel:
+		var chip := Rect2(rc.end.x - 54.0 * s, rc.position.y + 11.0 * s, 44.0 * s, 20.0 * s)
+		L.draw_rect(chip, Color(col.r, col.g, col.b, 0.95))
+		L.draw_string(f, Vector2(chip.position.x, chip.position.y + 14.0 * s), "已选",
+			HORIZONTAL_ALIGNMENT_CENTER, chip.size.x, int(10.5 * s), Color(0.07, 0.055, 0.04, 0.95))
+
+
+func _draw_codex() -> void:
+	if not _codex_open:
+		return
+	var L := _codex_layer
+	var f := ThemeDB.fallback_font
+	var s := _ui_scale() / 720.0
+	var p := _codex_panel
+	L.draw_rect(Rect2(0, 0, _w, _h), Color(0.014, 0.018, 0.017, 0.86))
+	L.draw_rect(p, Color(0.068, 0.060, 0.049, 0.975))
+	_draw_panel_frame(L, p, 1.0, C_EDGE)
+
+	var pad := 24.0 * s
+	# ---- 标题 ----
+	L.draw_string(f, Vector2(p.position.x + pad, p.position.y + 38.0 * s), "招式说明",
+		HORIZONTAL_ALIGNMENT_LEFT, -1, int(24.0 * s), C_WARM)
+	var sub := "三招各有用途，按顺序放还有连携加成；不会连招也能打通"
+	var sub_w := f.get_string_size(sub, HORIZONTAL_ALIGNMENT_LEFT, -1, int(12.0 * s)).x
+	L.draw_string(f, Vector2(p.end.x - pad - sub_w, p.position.y + 36.0 * s), sub,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, int(12.0 * s), Color(0.74, 0.69, 0.58, 0.92))
+	L.draw_line(Vector2(p.position.x + pad, p.position.y + 50.0 * s),
+		Vector2(p.end.x - pad, p.position.y + 50.0 * s),
+		Color(C_EDGE_DIM.r, C_EDGE_DIM.g, C_EDGE_DIM.b, 0.6), 1.2, true)
+
+	# ---- 三张技能栏 ----
+	var skills := [
+		{
+			"idx": 1, "name": "糖霜新星", "meta": "冷却 6s ｜ 半径 168 ｜ 伤害 58",
+			"col": Color(1.00, 0.62, 0.78),
+			"desc": "以自身为中心撒出糖霜爆环：被扫到的敌人裹上 5 秒糖霜并受到伤害，是连招的起手标记。",
+			"tag": "连招起手 · 清场",
+		},
+		{
+			"idx": 2, "name": "糖玻璃护盾", "meta": "冷却 10s ｜ 持续 4s",
+			"col": Color(0.58, 0.94, 0.84),
+			"desc": "把糖熬成玻璃罩住全身，期间受到的伤害直接砍掉 45%。罩子还挂着时放新星，范围更大、护盾更久。",
+			"tag": "保命 · 反打",
+		},
+		{
+			"idx": 3, "name": "焦糖陨石", "meta": "冷却 8s ｜ 半径 132 ｜ 伤害 96",
+			"col": Color(0.98, 0.68, 0.30),
+			"desc": "朝面向方向砸下焦糖陨石，造成高额范围伤害。砸中带糖霜的目标触发脆裂：伤害 ×1.75，糖壳溅射四周。",
+			"tag": "收尾 · 爆发",
+		},
+	]
+	var top := p.position.y + 66.0 * s
+	var gap := 12.0 * s
+	var col_w := (p.size.x - pad * 2.0 - gap * 2.0) / 3.0
+	var col_h := 212.0 * s
+	for i in 3:
+		var sk: Dictionary = skills[i]
+		var col: Color = sk["col"]
+		var rc := Rect2(p.position.x + pad + float(i) * (col_w + gap), top, col_w, col_h)
+		L.draw_rect(rc, Color(0.094, 0.081, 0.064, 0.90))
+		L.draw_rect(rc, Color(col.r, col.g, col.b, 0.52), false, 1.4)
+		L.draw_rect(Rect2(rc.position.x + 1.0, rc.position.y + 1.0, rc.size.x - 2.0, 2.5 * s),
+			Color(col.r, col.g, col.b, 0.80))
+		# 图标：暗托圆 + 原画图标
+		var ic := Vector2(rc.position.x + rc.size.x * 0.5, rc.position.y + 36.0 * s)
+		L.draw_circle(ic, 28.0 * s, Color(0.030, 0.027, 0.021, 0.92))
+		L.draw_arc(ic, 28.0 * s, 0.0, TAU, 36, Color(col.r, col.g, col.b, 0.85), 2.0, true)
+		if _skill_icons.is_empty():
+			for pp in SKILL_ICON_PATHS:
+				_skill_icons.append(load(pp) if ResourceLoader.exists(pp) else null)
+		var si: int = int(sk["idx"])
+		if si < _skill_icons.size() and _skill_icons[si] != null:
+			L.draw_texture_rect(_skill_icons[si],
+				Rect2(ic - Vector2(21.0, 21.0) * s, Vector2(42.0, 42.0) * s), false)
+		# 名称 / 数值
+		L.draw_string(f, Vector2(rc.position.x, rc.position.y + 88.0 * s), String(sk["name"]),
+			HORIZONTAL_ALIGNMENT_CENTER, rc.size.x, int(18.0 * s), Color(0.97, 0.92, 0.80, 1.0))
+		L.draw_string(f, Vector2(rc.position.x, rc.position.y + 108.0 * s), String(sk["meta"]),
+			HORIZONTAL_ALIGNMENT_CENTER, rc.size.x, int(10.5 * s), Color(0.76, 0.71, 0.60, 0.95))
+		# 定位小标签
+		var tg := String(sk["tag"])
+		var tg_fs := int(10.5 * s)
+		var tg_w := f.get_string_size(tg, HORIZONTAL_ALIGNMENT_LEFT, -1, tg_fs).x + 16.0 * s
+		var tg_rc := Rect2(rc.position.x + rc.size.x * 0.5 - tg_w * 0.5, rc.position.y + 116.0 * s,
+			tg_w, 19.0 * s)
+		L.draw_rect(tg_rc, Color(col.r, col.g, col.b, 0.16))
+		L.draw_rect(tg_rc, Color(col.r, col.g, col.b, 0.62), false, 1.0)
+		L.draw_string(f, Vector2(tg_rc.position.x, tg_rc.position.y + 13.5 * s), tg,
+			HORIZONTAL_ALIGNMENT_CENTER, tg_w, tg_fs, Color(col.r, col.g, col.b, 0.98))
+		# 说明文字
+		var dfs := int(11.5 * s)
+		var dlines := _wrap_text(f, String(sk["desc"]), rc.size.x - 22.0 * s, dfs)
+		var dy := rc.position.y + 150.0 * s
+		for ln in dlines:
+			L.draw_string(f, Vector2(rc.position.x + 11.0 * s, dy), ln, HORIZONTAL_ALIGNMENT_LEFT, -1,
+				dfs, Color(0.86, 0.82, 0.72, 0.95))
+			dy += float(dfs) * 1.48
+
+	# ---- 连携 ----
+	var cy0 := top + col_h + 14.0 * s
+	L.draw_string(f, Vector2(p.position.x + pad, cy0 + 14.0 * s),
+		"连携加成（按顺序放收益更高，单招也完整可用）", HORIZONTAL_ALIGNMENT_LEFT, -1,
+		int(12.0 * s), C_WARM)
+	var combos := [
+		["糖霜新星", Color(1.00, 0.62, 0.78), "焦糖陨石", Color(0.98, 0.68, 0.30),
+			"焦糖脆裂：伤害 ×1.75，糖壳崩溅周围 62 范围"],
+		["糖玻璃护盾", Color(0.58, 0.94, 0.84), "糖霜新星", Color(1.00, 0.62, 0.78),
+			"糖霜护佑：新星范围 ×1.28，护盾额外 +1.2 秒"],
+	]
+	for i in 2:
+		var c: Array = combos[i]
+		var rc2 := Rect2(p.position.x + pad, cy0 + 22.0 * s + float(i) * 38.0 * s,
+			p.size.x - pad * 2.0, 32.0 * s)
+		L.draw_rect(rc2, Color(0.086, 0.074, 0.058, 0.90))
+		L.draw_rect(rc2, Color(C_EDGE_DIM.r, C_EDGE_DIM.g, C_EDGE_DIM.b, 0.48), false, 1.0)
+		# 左侧：技能A + → + 技能B
+		var ax := rc2.position.x + 12.0 * s
+		var fs2 := int(12.5 * s)
+		var ca: Color = c[1]
+		var cb: Color = c[3]
+		L.draw_circle(Vector2(ax + 5.0 * s, rc2.position.y + rc2.size.y * 0.5), 4.6 * s,
+			Color(ca.r, ca.g, ca.b, 0.95))
+		L.draw_string(f, Vector2(ax + 15.0 * s, rc2.position.y + rc2.size.y * 0.5 + 4.5 * s),
+			String(c[0]), HORIZONTAL_ALIGNMENT_LEFT, -1, fs2, Color(0.94, 0.90, 0.80, 0.98))
+		var aw := f.get_string_size(String(c[0]), HORIZONTAL_ALIGNMENT_LEFT, -1, fs2).x
+		var arr_x := ax + 15.0 * s + aw + 7.0 * s
+		L.draw_string(f, Vector2(arr_x, rc2.position.y + rc2.size.y * 0.5 + 4.5 * s), "→",
+			HORIZONTAL_ALIGNMENT_LEFT, -1, fs2, Color(0.78, 0.72, 0.60, 0.95))
+		var bx := arr_x + 18.0 * s
+		L.draw_circle(Vector2(bx + 5.0 * s, rc2.position.y + rc2.size.y * 0.5), 4.6 * s,
+			Color(cb.r, cb.g, cb.b, 0.95))
+		L.draw_string(f, Vector2(bx + 15.0 * s, rc2.position.y + rc2.size.y * 0.5 + 4.5 * s),
+			String(c[2]), HORIZONTAL_ALIGNMENT_LEFT, -1, fs2, Color(0.94, 0.90, 0.80, 0.98))
+		var bw := f.get_string_size(String(c[2]), HORIZONTAL_ALIGNMENT_LEFT, -1, fs2).x
+		var tx := bx + 15.0 * s + bw + 14.0 * s
+		var eff := String(c[4])
+		var avail := rc2.end.x - 12.0 * s - tx
+		var efs := _fit_font(f, eff, int(12.0 * s), int(9.0 * s), avail)
+		L.draw_string(f, Vector2(tx, rc2.position.y + rc2.size.y * 0.5 + 4.5 * s), eff,
+			HORIZONTAL_ALIGNMENT_LEFT, -1, efs, Color(1.0, 0.82, 0.46, 0.97))
+
+	# ---- 操作速查 ----
+	var ops_rc := Rect2(p.position.x + pad, cy0 + 22.0 * s + 2.0 * 38.0 * s + 4.0 * s,
+		p.size.x - pad * 2.0, 32.0 * s)
+	L.draw_rect(ops_rc, Color(0.086, 0.074, 0.058, 0.90))
+	L.draw_rect(ops_rc, Color(C_EDGE_DIM.r, C_EDGE_DIM.g, C_EDGE_DIM.b, 0.48), false, 1.0)
+	var ops := "操作：左下拖动摇杆走位 ｜ 右下大键普攻 ｜ 三个小键：新星 / 护盾 / 陨石 ｜ 右上糖罐开糖铺 ｜ 暂停里也能回来看这页"
+	var ofs := _fit_font(f, ops, int(12.0 * s), int(8.5 * s), ops_rc.size.x - 20.0 * s)
+	L.draw_string(f, Vector2(ops_rc.position.x, ops_rc.position.y + ops_rc.size.y * 0.5 + ofs * 0.36),
+		ops, HORIZONTAL_ALIGNMENT_CENTER, ops_rc.size.x, ofs, Color(0.86, 0.80, 0.66, 0.94))
+
+	# ---- 敌人预警提示 ----
+	var tip := "敌人预警：红圈 = 砸地，先出圈；长走廊 = 冲锋，往侧面让；狂暴后预警更亮更快"
+	var tip_fs := _fit_font(f, tip, int(11.0 * s), int(8.0 * s), p.size.x - pad * 2.0)
+	L.draw_string(f, Vector2(p.position.x + pad, p.end.y - 64.0 * s), tip,
+		HORIZONTAL_ALIGNMENT_CENTER, p.size.x - pad * 2.0, tip_fs, Color(0.78, 0.73, 0.62, 0.90))
+
+	# ---- 关闭按钮 ----
+	_draw_ui_button(L, _codex_close_btn, "知道了", true, s)
+
+
+## 从暂停页返回选人界面：把树解冻、时间倍率复位后整场重载（新局在菜单里等着）。
+func _return_to_menu() -> void:
+	if _restarting:
+		return
+	_restarting = true
+	Hud._restart_guard_pending = true
+	Hud._restart_to_menu = true
+	Engine.time_scale = 1.0
+	get_tree().paused = false
+	Sfx.set_bg_paused(false)
+	Sfx.stop_bgm(0.25)
+	# 立刻清掉暂停遮罩，避免 reload 前的最后一帧闪回"已暂停"
+	_paused_ui = false
+	_codex_open = false
+	_pause_layer.queue_redraw()
+	_codex_layer.queue_redraw()
+	get_tree().reload_current_scene()
 
 
 func _vignette_tex() -> Texture2D:

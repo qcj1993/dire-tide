@@ -29,6 +29,7 @@ func _defaults() -> Dictionary:
 		"streak": 0,      # 当前连胜
 		"best_streak": 0, # 最长连胜
 		"recent": [],     # 最近 RECENT_MAX 局：[{w, sec, kills}]
+		"hero": "sugar",  # 上次选的英雄（开局选人界面高亮）
 	}
 
 
@@ -50,6 +51,8 @@ func load_all() -> void:
 	data["best_streak"] = maxi(int(data.get("best_streak", 0)), 0)
 	if not data["recent"] is Array:
 		data["recent"] = []
+	if not Balance.HEROES.has(String(data.get("hero", "sugar"))):
+		data["hero"] = "sugar"
 
 
 func save_all() -> void:
@@ -102,6 +105,20 @@ func submit(win: bool, stats: Dictionary) -> Dictionary:
 		"games": int(data["games"]),
 		"streak": int(data["streak"]),
 	}
+
+
+func hero_pref() -> String:
+	var h := String(data.get("hero", "sugar"))
+	return h if Balance.HEROES.has(h) else "sugar"
+
+
+func set_hero(id: String) -> void:
+	if not Balance.HEROES.has(id):
+		return
+	if String(data.get("hero", "sugar")) == id:
+		return
+	data["hero"] = id
+	save_all()
 
 
 func fmt_time(sec: int) -> String:

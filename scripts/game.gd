@@ -94,6 +94,12 @@ var _combo_t := 0.0
 var _shield_demo := false         # --shield：定时起盾，专查球壳有没有糊住主角
 var _shield_t0 := 0.0
 var _restart_demo := -1.0
+var hero_id := "sugar"            # 当前英雄（Balance.HEROES 的 key）
+var _in_menu := false            # 开局选人界面开着：局内时间/刷怪/输入全停
+var _menu_want := false          # --menu：强制先显示选人界面（截图/验收）
+var _hero_arg := ""              # --hero=<id>：直接指定英雄
+var _codex_want := false         # --codex：打开招式说明（配合 --menu / --pause）
+var _heroprobe_demo := false     # --heroprobe：选人/图鉴几何与切换断言
 
 # ---- 新手引导 ----
 # 0=还没开始 1=已提示移动 2=已提示击杀 3=已提示存糖 4=已提示商店 5=结束
@@ -161,6 +167,19 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a == "--lifecyclecheck":
 			_lifecycle_check = true
+		elif a.begins_with("--hero="):
+			var hid := a.substr(7)
+			if Balance.HEROES.has(hid):
+				hero_id = hid
+				_hero_arg = hid
+		elif a == "--menu":
+			_menu_want = true
+		elif a == "--codex":
+			_codex_want = true
+		elif a == "--heroprobe":
+			# 验收用：选人界面几何 / 三英雄切换 / 图鉴 / 开始 / 暂停内图鉴
+			_demo_run = true
+			_heroprobe_demo = true
 		elif a == "--pause":
 			# 验收用：1.6s 后按一次暂停、停 2s 再继续，截遮罩并核对局内时间冻住
 			_demo_run = true
@@ -287,6 +306,22 @@ func _ready() -> void:
 			var parts2 := a.split("=")
 			if parts2.size() > 1:
 				_elapsed = Balance.TIER_EVERY * (float(parts2[1]) - 1.0) + 0.1
+	# 菜单默认规则：无参数正常启动先选人；任何验收参数默认跳过菜单（保持旧行为），
+	# 只有显式 --menu / --heroprobe 才强制显示选人界面。
+	var no_args := OS.get_cmdline_user_args().is_empty()
+	var resume_battle := Hud._resume_after_restart and not Hud._restart_to_menu
+	Hud._resume_after_restart = false
+	Hud._restart_to_menu = false
+	if _heroprobe_demo or _menu_want:
+		_in_menu = true
+		if _hero_arg == "":
+			hero_id = Records.hero_pref()
+	elif no_args:
+		# 「再来一局」直接沿用上次英雄开打；只有暂停页「返回选人」（或首次启动）才进选人
+		_in_menu = not resume_battle
+		hero_id = Records.hero_pref()
+	elif _hero_arg == "":
+		hero_id = "sugar"
 	if _vat_demo >= 0.0 and _vats.size() > 0:
 		var v0: Node2D = _vats[0]
 		hero.position = v0.global_position + Vector2(58, 74)
@@ -311,9 +346,15 @@ func _ready() -> void:
 			camera.position = hero.position + Vector2(0, -30)
 		print("[CORNER] hero=", hero.position, " cam=", camera.position)
 	_bind_gear()
-	_recalc_stats()
+	_apply_hero(hero_id, false)
 	_build_arrow()
 	Sfx.start_bgm()
+	if _in_menu and hud != null:
+		hud.open_menu(hero_id)
+	if _codex_want and hud != null:
+		hud.open_codex(true)
+	if _in_menu:
+		_apply_pause()
 	if _bossfx_demo:
 		_setup_bossfx_demo()
 	if _tgprobe_demo:
@@ -373,6 +414,8 @@ func _ready() -> void:
 		_run_touchprobe_demo()
 	if _resprobe_demo:
 		_run_resprobe_demo()
+	if _heroprobe_demo:
+		_run_heroprobe_demo()
 
 
 ## --pause：按一次暂停、停两秒、再继续。三件事一起验：
@@ -387,7 +430,11 @@ func _run_pause_demo() -> void:
 	print("[PAUSE_DEMO] 冻住 2s：elapsed ", snappedf(t0, 0.01), " -> ", snappedf(t1, 0.01),
 		" paused=", get_tree().paused, " hud=", hud._paused_ui if hud != null else "null",
 		" -> ", "PASS" if absf(t1 - t0) < 0.001 and get_tree().paused else "FAIL")
+	if _codex_want and hud != null:
+		hud.open_codex(true)
 	_set_user_paused(false)
+	if _codex_want and hud != null:
+		hud.open_codex(false)
 	await get_tree().create_timer(1.4, true, false, true).timeout
 	print("[PAUSE_DEMO] 继续后 elapsed=", snappedf(_elapsed, 0.01),
 		" paused=", get_tree().paused, " -> ",
@@ -1056,11 +1103,62 @@ func _bind_gear() -> void:
 
 ## 装备变动的唯一入口：重算加成 → 同步血上限 → 通知视觉层。
 ## 所有战斗数值都从这里派生，所以买完立刻生效，不需要重启或重开一局。
+func _hero_mul(key: String) -> float:
+	var hd: Dictionary = Balance.HEROES.get(hero_id, {})
+	return float(hd.get(key, 1.0))
+
+
+## 切换到某位英雄：外观（立绘/光环/轮廓光）+ 数值一起生效。
+## persist=true 才写进 Records（首次开局的英雄会被记住，下次选人默认高亮）。
+func _apply_hero(id: String, persist := true) -> void:
+	if not Balance.HEROES.has(id):
+		id = "sugar"
+	hero_id = id
+	var hd: Dictionary = Balance.HEROES[id]
+	if hero != null:
+		hero.apply_hero(hd)
+	_recalc_stats()
+	if hero != null:
+		hero.hp = hero.max_hp
+	if persist and not _demo_run:
+		Records.set_hero(id)
+	if hud != null:
+		hud.set_hero(id)
+	if hero != null:
+		print("[HERO] apply=", hero_id, " hp=", snappedf(hero.max_hp, 0.1),
+			" spd=", snappedf(hero_speed(), 0.1), " atk=", snappedf(atk_dmg(), 0.1),
+			" cd=", snappedf(atk_cd(), 0.001), " range=", snappedf(atk_range(), 0.1))
+
+
+## 选人界面点卡片：只换预览，不关菜单、不写存档
+func _preview_hero(id: String) -> void:
+	if not Balance.HEROES.has(id) or not _in_menu:
+		return
+	_apply_hero(id, false)
+
+
+## 选人界面点「开始守夜」：英雄落盘、关菜单、局内开始计时
+func _start_from_menu(id: String) -> void:
+	if not _in_menu:
+		return
+	_apply_hero(id, true)
+	_in_menu = false
+	_apply_pause()
+	if hud != null:
+		hud.close_menu()
+		_sync_hud()
+	_joy = Vector2.ZERO
+	_hero_vel = Vector2.ZERO
+	_hint_stage = 0
+	Sfx.play("buy", -6.0, 0.92)
+	print("[HERO] start=", hero_id, " battle begins")
+
+
 func _recalc_stats() -> void:
 	_stats = Items.stats(_owned)
 	if hero == null:
 		return
-	var new_max: float = Balance.HP["hero"] + float(_stats["hp"])
+	var new_max: float = Balance.HP["hero"] * _hero_mul("hp_mul") + float(_stats["hp"])
 	var gain: float = new_max - hero.max_hp
 	if gain > 0.0:
 		# 加血上限时当前血同步补上，否则买"生命 +220"当场看不出任何变化
@@ -1111,19 +1209,19 @@ func buy(id: String) -> bool:
 
 # ---- 派生数值：所有战斗代码都走这里，不再直接读 Balance ----
 func atk_dmg() -> float:
-	return Balance.HERO_ATK_DMG + float(_stats["atk"])
+	return (Balance.HERO_ATK_DMG + float(_stats["atk"])) * _hero_mul("atk_mul")
 
 
 func atk_cd() -> float:
-	return Balance.HERO_ATK_CD / (1.0 + float(_stats["as"]))
+	return Balance.HERO_ATK_CD * _hero_mul("atk_cd_mul") / (1.0 + float(_stats["as"]))
 
 
 func atk_range() -> float:
-	return Balance.HERO_ATK_RANGE + float(_stats["range"])
+	return (Balance.HERO_ATK_RANGE + float(_stats["range"])) * _hero_mul("range_mul")
 
 
 func hero_speed() -> float:
-	return float(Balance.SPEED["hero"]) * (1.0 + float(_stats["ms"]))
+	return float(Balance.SPEED["hero"]) * _hero_mul("speed_mul") * (1.0 + float(_stats["ms"]))
 
 
 func hero_regen() -> float:
@@ -1660,6 +1758,8 @@ func _build_hud() -> void:
 	hud.skill_pressed.connect(_on_skill_pressed)
 	hud.pause_pressed.connect(func() -> void: _set_user_paused(true))
 	hud.resume_pressed.connect(func() -> void: _set_user_paused(false))
+	hud.hero_pick.connect(_preview_hero)
+	hud.start_pressed.connect(_start_from_menu)
 
 
 func _on_skill_pressed(idx: int) -> void:
@@ -1691,7 +1791,10 @@ func _cast_skill(kind: String) -> void:
 	if hero.dead or float(_cd[kind]) > 0.0:
 		return
 	var s: Dictionary = Balance.SKILLS[kind]
-	_cd[kind] = float(s["cd"])
+	var cd_base := float(s["cd"])
+	if kind == "stone":
+		cd_base *= _hero_mul("stone_cd_mul")
+	_cd[kind] = cd_base
 	var dir := Vector2(hero.facing, 0.0)
 	# 施法也要有身体动作：先往后沉一下再前送，配合 SkillFx 的 0.2s 前摇
 	hero.swing(0.85)
@@ -1701,7 +1804,7 @@ func _cast_skill(kind: String) -> void:
 	Sfx.play("nova" if kind == "nova" else ("stone" if kind == "stone" else "shield"), -3.0)
 
 	if kind == "shield":
-		_shield_t = float(s["dur"])
+		_shield_t = float(s["dur"]) * _hero_mul("shield_dur_mul")
 		return
 
 	# 连携②「糖霜护佑」：护盾还挂着时放 nova，范围放大 + 护盾续时。
@@ -1730,6 +1833,10 @@ func _cast_skill(kind: String) -> void:
 		hitstop(0.055 if shattered == 0 else 0.10)
 
 
+func _sugar_dur() -> float:
+	return float(Balance.COMBO["sugar_dur"]) * _hero_mul("sugar_dur_mul")
+
+
 ## 范围结算。kind 决定这一招和糖霜标记的关系：
 ##   nova  → 给命中目标挂糖霜（不额外增伤）
 ##   stone → 命中已挂糖霜的目标触发「焦糖脆裂」：伤害 ×1.75 + 溅射 + 提示
@@ -1749,7 +1856,7 @@ func _aoe(center: Vector2, radius: float, dmg: float, color: Color, kind: String
 				hit_dmg *= float(Balance.COMBO["shatter_mul"])
 				shatters += 1
 			elif kind == "nova":
-				c.sugarcoat(float(Balance.COMBO["sugar_dur"]))
+				c.sugarcoat(_sugar_dur())
 			var killed := c.take_hit(hit_dmg)
 			c.knock(c.position - center, 14.0)
 			DmgText.pop(self, c.position + Vector2(0, -float(c.def["height"]) * 1.05), int(hit_dmg), do_shatter)
@@ -1769,7 +1876,7 @@ func _aoe(center: Vector2, radius: float, dmg: float, color: Color, kind: String
 				hit_dmg *= float(Balance.COMBO["shatter_mul"])
 				shatters += 1
 			elif kind == "nova":
-				boss.sugarcoat(float(Balance.COMBO["sugar_dur"]))
+				boss.sugarcoat(_sugar_dur())
 			var kb := boss.take_hit(hit_dmg)
 			DmgText.pop(self, boss.position + Vector2(0, -float(boss.def["height"]) * 0.95), int(hit_dmg), do_shatter)
 			if do_shatter and not has_shatter:
@@ -1822,7 +1929,7 @@ func _damage_hero(amount: float, from: Vector2) -> void:
 		return
 	var dmg := amount
 	if _shield_t > 0.0:
-		dmg *= (1.0 - Balance.SHIELD_CUT)
+		dmg *= (1.0 - clampf(_hero_mul("shield_cut"), 0.0, 0.9))
 	var killed := hero.take_hit(dmg)
 	hero.knock(hero.position - from, 9.0)
 	DmgText.pop(self, hero.position + Vector2(0, -float(hero.def["height"]) * 1.02),
@@ -2015,9 +2122,11 @@ func _set_user_paused(v: bool) -> void:
 
 
 func _apply_pause() -> void:
-	var p := _bg_suspended or _user_paused
+	# 选人界面也冻结整棵树（BossAI/竞技场/单位都各自 _process，只拦 game 自己拦不住）；
+	# 但底噪仍要播，所以只有真·暂停才 set_bg_paused。
+	var p := _bg_suspended or _user_paused or _in_menu
 	get_tree().paused = p
-	Sfx.set_bg_paused(p)
+	Sfx.set_bg_paused(_bg_suspended or _user_paused)
 	if p and hud != null:
 		# 冻住的瞬间就把手指状态清掉：切后台时系统不一定补 touch-up，
 		# 留着摇杆方向，回来解冻后角色会自己一直走。
@@ -2030,6 +2139,9 @@ func _apply_pause() -> void:
 
 func _process(delta: float) -> void:
 	_sync_grade_safe_area()
+	if _in_menu:
+		# 选人界面：场子先摆着当背景，但时间/刷怪/伤害一律不走
+		return
 	if hero == null:
 		return
 	if _resume_guard:
@@ -2347,6 +2459,168 @@ func _on_tier_up() -> void:
 		hud.show_banner("糖潮上涌 · 第 %d 波" % _tier)
 
 
+func _rect_in(rc: Rect2, sz: Vector2) -> bool:
+	return rc.position.x >= -0.01 and rc.position.y >= -0.01 \
+		and rc.end.x <= sz.x + 0.01 and rc.end.y <= sz.y + 0.01
+
+
+## --heroprobe：选人界面 + 技能图鉴的几何/交互断言。
+## 全部走真实入口 hud._press()，不直接改字段，这样测到的就是玩家点下去的那条路。
+func _run_heroprobe_demo() -> void:
+	await get_tree().create_timer(0.6, true, false, true).timeout
+	var ok := true
+	var w0: float = hud._w
+	var h0: float = hud._h
+
+	# A. 菜单几何：三张卡在界内、互不重叠；按钮不互相压
+	var specs := [
+		["16:9", Vector2(1280, 720)],
+		["4:3", Vector2(1280, 960)],
+		["16:10", Vector2(1280, 800)],
+		["21:9", Vector2(1866, 720)],
+		["小窗", Vector2(960, 540)],
+	]
+	for sp: Array in specs:
+		var nm := String(sp[0])
+		var sz: Vector2 = sp[1]
+		hud._layout_size(sz)
+		var cards_ok: bool = hud._menu_cards.size() == 3
+		if cards_ok:
+			for i in 3:
+				var rc: Rect2 = hud._menu_cards[i]
+				if not _rect_in(rc, sz):
+					cards_ok = false
+				if i > 0 and rc.intersects(hud._menu_cards[i - 1]):
+					cards_ok = false
+		var btn_ok: bool = _rect_in(hud._menu_start_btn, sz) and _rect_in(hud._menu_codex_btn, sz) \
+			and not hud._menu_start_btn.intersects(hud._menu_codex_btn)
+		var cdx_ok: bool = _rect_in(hud._codex_panel, sz) and _rect_in(hud._codex_close_btn, sz)
+		var not_overlap_cards: bool = not hud._menu_start_btn.intersects(hud._menu_cards[0]) if cards_ok else false
+		var row_ok: bool = cards_ok and btn_ok and cdx_ok and not_overlap_cards
+		if not row_ok:
+			ok = false
+		print("[HEROPROBE] 布局 ", nm, " ", int(sz.x), "x", int(sz.y), " 卡=",
+			hud._menu_cards[0].size if cards_ok else Vector2.ZERO, " 卡区Ok=", cards_ok,
+			" 按钮Ok=", btn_ok, " 图鉴Ok=", cdx_ok, " -> ", "PASS" if row_ok else "FAIL")
+
+	# B. 安全区：左侧刘海 56u 时整组卡与按钮都在安全区内
+	hud._layout_size(Vector2(1600, 720))
+	hud._pad_l = 56.0
+	hud._layout_menu()
+	var left_ok: bool = hud._menu_cards[0].position.x >= 56.0 - 0.01 \
+		and hud._menu_start_btn.position.x >= 56.0 - 0.01 \
+		and hud._codex_panel.position.x >= 56.0 - 0.01
+	var right_ok: bool = hud._menu_cards[2].end.x <= 1600.0 + 0.01
+	var safe_ok: bool = left_ok and right_ok
+	if not safe_ok:
+		ok = false
+	print("[HEROPROBE] 刘海 56u 左缘=", snappedf(hud._menu_cards[0].position.x, 0.1),
+		" 面板左=", snappedf(hud._codex_panel.position.x, 0.1),
+		" -> ", "PASS" if safe_ok else "FAIL")
+	hud._pad_l = 0.0
+	hud._layout_size(Vector2(w0, h0))
+
+	# C. 三位英雄：点卡 → 预览（立绘/光环/数值都换）
+	var tex_names := {"sugar": "hero_sugar.png", "caramel": "hero_caramel.png", "toffee": "hero_toffee.png"}
+	var seen_stats := {}
+	for i in 3:
+		var id := String(Balance.HERO_ORDER[i])
+		hud._press(-1, hud._menu_cards[i].get_center())
+		await get_tree().process_frame
+		var hd: Dictionary = Balance.HEROES[id]
+		var tex_ok: bool = hero._sprite.texture != null \
+			and hero._sprite.texture.resource_path.ends_with(String(tex_names[id]))
+		var hp_ok: bool = absf(hero.max_hp - Balance.HP["hero"] * float(hd["hp_mul"])) < 0.11
+		var spd_ok: bool = absf(hero_speed() - Balance.SPEED["hero"] * float(hd["speed_mul"])) < 0.01
+		var atk_ok: bool = absf(atk_dmg() - Balance.HERO_ATK_DMG * float(hd["atk_mul"])) < 0.01
+		var cd_ok: bool = absf(atk_cd() - Balance.HERO_ATK_CD * float(hd["atk_cd_mul"])) < 0.001
+		var rng_ok: bool = absf(atk_range() - Balance.HERO_ATK_RANGE * float(hd["range_mul"])) < 0.01
+		var sel_ok: bool = hero_id == id and hud._menu_sel == id and hud._hero_id == id and _in_menu
+		var hp_full: bool = absf(hero.hp - hero.max_hp) < 0.01
+		var row_ok: bool = tex_ok and hp_ok and spd_ok and atk_ok and cd_ok and rng_ok and sel_ok and hp_full
+		if not row_ok:
+			ok = false
+		seen_stats[id] = [snappedf(hero.max_hp, 0.1), snappedf(hero_speed(), 0.1), snappedf(atk_dmg(), 0.1)]
+		print("[HEROPROBE] 点卡 ", id, " 立绘=", tex_ok, " 血=", snappedf(hero.max_hp, 0.1),
+			" 速=", snappedf(hero_speed(), 0.1), " 攻=", snappedf(atk_dmg(), 0.1),
+			" 间隔=", snappedf(atk_cd(), 0.001), " 射程=", snappedf(atk_range(), 0.1),
+			" -> ", "PASS" if row_ok else "FAIL")
+	var distinct_ok: bool = seen_stats["sugar"] != seen_stats["caramel"] \
+		and seen_stats["sugar"] != seen_stats["toffee"] \
+		and seen_stats["caramel"] != seen_stats["toffee"]
+	var sugar_mods_ok: bool = absf(_hero_mul("sugar_dur_mul") - 1.0) < 0.001
+	# 糖霜时长倍率：切回 sugar 检查 _sugar_dur() == 6.5
+	hud._press(-1, hud._menu_cards[0].get_center())
+	await get_tree().process_frame
+	sugar_mods_ok = sugar_mods_ok and absf(_sugar_dur() - 6.5) < 0.001 \
+		and absf(_hero_mul("hp_mul") - 1.0) < 0.001
+	var diff_ok: bool = distinct_ok and sugar_mods_ok
+	if not diff_ok:
+		ok = false
+	print("[HEROPROBE] 三英雄数值有差异=", distinct_ok, " sugar糖霜时长=", snappedf(_sugar_dur(), 0.01),
+		" -> ", "PASS" if diff_ok else "FAIL")
+
+	# D. 图鉴：点开、点「知道了」关掉；开着时点外面不会误触开始
+	hud._press(-1, hud._menu_codex_btn.get_center())
+	await get_tree().process_frame
+	var c_open: bool = hud._codex_open
+	hud._press(-1, hud._codex_close_btn.get_center())
+	await get_tree().process_frame
+	var c_closed: bool = not hud._codex_open
+	hud._press(-1, hud._menu_codex_btn.get_center())
+	await get_tree().process_frame
+	hud._press(-1, hud._menu_cards[1].get_center())
+	await get_tree().process_frame
+	var c_blocks: bool = hud._codex_open and _in_menu and hud._menu_sel == "sugar" and hero_id == "sugar"
+	hud._press(-1, hud._codex_close_btn.get_center())
+	await get_tree().process_frame
+	var cdx_row: bool = c_open and c_closed and c_blocks and not hud._codex_open
+	if not cdx_row:
+		ok = false
+	print("[HEROPROBE] 图鉴 开=", c_open, " 关=", c_closed, " 吞点击=", c_blocks,
+		" -> ", "PASS" if cdx_row else "FAIL")
+
+	# E. 开始守夜：选了 caramel → 点开始 → 菜单关、时间走、存档偏好落盘
+	hud._press(-1, hud._menu_cards[1].get_center())
+	await get_tree().process_frame
+	var want_id := "caramel"
+	hud._press(-1, hud._menu_start_btn.get_center())
+	await get_tree().process_frame
+	var started: bool = not _in_menu and not hud._menu_open and hero_id == want_id
+	var hud_game_ok: bool = not hud._paused_ui and hud._result == 0
+	await get_tree().create_timer(0.6, true, false, true).timeout
+	var time_ok: bool = _elapsed > 0.3
+	var start_ok: bool = started and hud_game_ok and time_ok
+	if not start_ok:
+		ok = false
+	print("[HEROPROBE] 开始 菜单关=", started, " elapsed=", snappedf(_elapsed, 0.01),
+		" -> ", "PASS" if start_ok else "FAIL")
+
+	# F. 暂停页里的「查看招式说明」：暂停 → 开图鉴 → 关图鉴仍在暂停 → 点别处恢复
+	_set_user_paused(true)
+	await get_tree().create_timer(0.15, true, false, true).timeout
+	hud._press(-1, hud._pause_codex_btn.get_center())
+	await get_tree().create_timer(0.08, true, false, true).timeout
+	var p_open: bool = get_tree().paused and hud._codex_open
+	var pe0 := _elapsed
+	hud._press(-1, hud._codex_close_btn.get_center())
+	await get_tree().create_timer(0.2, true, false, true).timeout
+	var p_still: bool = get_tree().paused and not hud._codex_open and absf(_elapsed - pe0) < 0.001
+	hud._press(-1, Vector2(hud._pad_l + (hud._w - hud._pad_l) * 0.5, hud._pad_t + 60.0))
+	await get_tree().create_timer(0.2, true, false, true).timeout
+	var p_resume: bool = not get_tree().paused and not hud._paused_ui and not hud._codex_open
+	var pause_row: bool = p_open and p_still and p_resume
+	if not pause_row:
+		ok = false
+	print("[HEROPROBE] 暂停内图鉴 开=", p_open, " 关后仍暂停=", p_still, " 点别处恢复=", p_resume,
+		" -> ", "PASS" if pause_row else "FAIL")
+
+	# 选人界面切到 caramel 后结束后：图鉴/选人再布局恢复正常
+	hud._layout_size(Vector2(w0, h0))
+	print("[HEROPROBE] 全部 -> ", "PASS" if ok else "FAIL")
+	get_tree().quit()
+
+
 func _finish(win: bool) -> void:
 	if _result != 0:
 		return
@@ -2579,6 +2853,10 @@ func debug_state() -> Dictionary:
 		"kills": _kills,
 		"gear": _owned,
 		"stats": _stats,
+		"hero_id": hero_id,
+		"menu": _in_menu,
+		"codex": hud._codex_open if hud != null else false,
+		"menu_sel": hud._menu_sel if hud != null else "",
 		"spd": snappedf(hero_speed(), 0.1),
 		"atk_cd": snappedf(atk_cd(), 0.001),
 		"atk_dmg": snappedf(atk_dmg(), 0.1),

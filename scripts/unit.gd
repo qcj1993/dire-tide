@@ -50,6 +50,7 @@ const FALLEN := -1.48            # 倒地角度（局部，实际世界角度再
 var _base_scale := Vector2.ONE    # 贴图原始缩放，pulse 的绝对基准
 var _pulse_amt := 0.0             # 出手/受击的挤压量，时间驱动
 var _rim_base := 0.0              # 轮廓光基准强度（透视时要在它之上加码）
+var _hero_col := Color(1.0, 0.86, 0.42, 0.95)  # 主角光环/头顶标记色，随所选英雄切换
 var _rim_w := 3.0                 # 轮廓光基准宽度
 var _xray := false                # 是否被身前单位挡住，正在"透视"
 var _ghost := false               # 自己是否正挡在主角身前（需要变虚）
@@ -185,12 +186,44 @@ func _build() -> void:
 	add_child(_bar)
 
 
+## 换成某位英雄的外观：换立绘、脚下环与头顶标记改英雄主色、轮廓光跟着偏色。
+## 数值部分不在这里改（game.gd::_apply_hero 负责），这里只管"看得出来是谁"。
+func apply_hero(data: Dictionary) -> void:
+	if kind != "hero" or data.is_empty():
+		return
+	var pp := String(data.get("portrait", ""))
+	if pp != "" and ResourceLoader.exists(pp) and _sprite != null:
+		var tex: Texture2D = load(pp)
+		if tex != null:
+			_sprite.texture = tex
+			var h: float = def["height"]
+			var sc: float = h / float(tex.get_height())
+			_sprite.scale = Vector2(sc, sc)
+			_base_scale = Vector2(sc, sc)
+			_sprite.position = Vector2(0.0, -h * 0.5)
+			if _mat != null:
+				_mat.set_shader_parameter("half_h", tex.get_height() * 0.5)
+				_mat.set_shader_parameter("aspect", float(tex.get_width()) / maxf(1.0, float(tex.get_height())))
+	var c: Color = data.get("color", Color(1, 1, 1))
+	_hero_col = Color(c.r, c.g, c.b, 0.95)
+	if _mat != null:
+		# 轮廓光往英雄色偏，但保留一点暖金，暗场里仍有"被灯照亮"的层次
+		var rim := c.lerp(Color(1.0, 0.92, 0.72), 0.42)
+		_mat.set_shader_parameter("rim_color", rim)
+		_tint = Color(1.05, 1.07, 1.05)
+		_mat.set_shader_parameter("tint", _tint)
+	if _ring != null:
+		_ring.queue_redraw()
+	if _mark != null:
+		_mark.queue_redraw()
+
+
 # ---------------------------------------------------------------- 绘制
 func _draw_ring() -> void:
 	var r: float = _ring.get_meta("r", 24.0)
 	# 主角用亮金而不是黄绿：场地本身就是暗绿褐，黄绿环会直接融进地面。
 	# 金色是场上唯一的高明度暖色，无论站在地砖、血泊还是糖浆上都能跳出来。
-	var col := Color(1.00, 0.84, 0.36, 0.95) if team == 0 else Color(0.95, 0.35, 0.30, 0.45)
+	var col := _hero_col if team == 0 else Color(0.95, 0.35, 0.30, 0.45)
 	_ring.draw_arc(Vector2.ZERO, r, 0.0, TAU, 56, col, 3.4, true)
 	_ring.draw_arc(Vector2.ZERO, r - 3.8, 0.0, TAU, 56, Color(col.r, col.g, col.b, col.a * 0.28), 1.4, true)
 	# 外侧一圈淡光：贴在暗地上像"地灯"，主角位置一眼可见
@@ -222,7 +255,7 @@ func _draw_bar() -> void:
 
 func _draw_mark() -> void:
 	# 金色尖角 + 底下一小段光柱：手机上一眼找到自己
-	var col := Color(1.0, 0.86, 0.42, 0.95)
+	var col := Color(_hero_col.r, _hero_col.g, _hero_col.b, 0.95)
 	_mark.draw_colored_polygon(PackedVector2Array([
 		Vector2(0, 10), Vector2(-9, -6), Vector2(9, -6),
 	]), col)
