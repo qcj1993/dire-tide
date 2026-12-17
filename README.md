@@ -79,7 +79,7 @@ godot --path . --resolution 1280x720
   只写 `[resource]` 会报 `Unrecognized file type: resource`；② `set -o pipefail` 下 `unzip -l ... | grep ... | head`
   会因 head 提前关管道让 unzip 吃 SIGPIPE 整步失败（APK 其实已经签好了），改用 `sed -n '1,30p'` 读完管道
 
-产物：Actions → 对应 run → Artifacts → `DireTide-android-apk`（`DireTide.apk`，约 35~45MB，release 模板，已签名）。
+产物：Actions → 对应 run → Artifacts → `DireTide-android-apk`（zip 内为 `DireTide.apk`，实测 33.6MB / 33.3MB zip，release 模板，arm64-v8a，v1+v2 已签名可直接侧载）。
 本机无 Android SDK/JDK，安卓包只走云端构建。
 
 ## 英雄选择与技能说明
