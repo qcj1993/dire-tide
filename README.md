@@ -80,6 +80,8 @@ godot --path . -- --cap=2,8,20 --out=res://shots --tag=run
 --shield          1.0s 后自动起盾，专查球壳有没有把主角糊成一颗亮球
 --rage            开局把 Boss 压到 30% 血，走真实的二阶段 + 狂暴演出分支
 --bossfx          冻结 Boss AI，按固定节拍逐招演示砸地/冲锋命中/急停/二阶段/狂暴（Boss 特效验收）
+--tgprobe         狂暴红光场里左右并排「普通 / 狂暴」两档预警圈，专看红底上的对比度
+--fakesafe=l,r    桌面强制模拟横屏刘海安全区（左/右逻辑像素），验 HUD 避让与后期暗角对齐
 --spit            三只投手排一列，检查远程辨识度与弹道
 --die             1.2s 后打死主角，看倒地
 --win / --lose    直接走胜利 / 失败结算
@@ -138,6 +140,15 @@ godot --path . -- --cap=2,8,20 --out=res://shots --tag=run
 （`CHARGE_HIT_R`）和冲锋距离（`CHARGE_DIST`）画一条带状走廊：内部随前摇进度加深、两侧虚线边界、
 流动箭头和终端线，明确告诉玩家"往哪躲、躲多远"。
 
+**真机可读性收尾**
+
+- **安全区暗角对齐**：`hud.safe_insets_uv()` 把 iOS 安全区换算成视口 UV 内缩，`game.gd::_sync_grade_safe_area()`
+  每帧同步到 `grade.gdshader` 的 `safe_insets`；暗角以安全区为框归一化，横屏刘海不会把可用画面一侧额外压黑。
+  `--fakesafe=56,0` 可在桌面模拟刘海一侧，连 HUD 布局一起验。
+- **狂暴预警提亮**：Boss 狂暴后全场特效/烛火转赤红，原血红预警线会糊进背景。`Telegraph` 新增 `urgent` 档：
+  主色提亮成琥珀白、虚线/走廊描边加粗、填充与前沿提亮并带 21Hz 脉冲、外扩一圈宽软光边；
+  `_on_boss_telegraph` 在 `boss_ai.is_enraged()` 时启用（第三档以后同屏遮挡重时尤其明显）。
+
 **阶段联动与面板质感**
 
 - **烛火联动**：`candle_flames.gd::flare(amount, col)` 让全场烛火瞬间拔高、光晕放大，并在桌布上砸一圈暖池，
@@ -156,7 +167,7 @@ godot --path . -- --cap=2,8,20 --out=res://shots --tag=run
 | `scripts/config.gd` | **全部数值**。改平衡只动这里，逻辑代码不写魔法数字 |
 | `scripts/unit.gd` | 单位基类：软投影 / 三半径 / 程序化动作参数 / 倒地 |
 | `shaders/unit.gdshader` | 顶点变形 + 描边 + 轮廓光 + 闪白 + 队伍色调 |
-| `shaders/grade.gdshader` | 世界后期：对比度/冷暖分离/软辉光/暗角/细颗粒（HUD 之下） |
+| `shaders/grade.gdshader` | 世界后期：对比度/冷暖分离/软辉光/暗角（对齐安全区）/细颗粒（HUD 之下） |
 | `scripts/items.gd` | 装备表、加成结算、程序化图标 |
 | `scripts/gear_fx.gd` | 装备的"看得见"层（地面 ADD 混合层 + 身体层） |
 | `scripts/hud.gd` | 触屏 HUD：单 `_input()` 分发器、糖铺、糖心、结算卡、新手提示 |

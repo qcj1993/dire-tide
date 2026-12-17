@@ -206,6 +206,14 @@ func _read_safe_area() -> void:
 		_pad_t = 0.0
 		_pad_r = 0.0
 		_pad_b = 0.0
+		# 验收用：桌面强制模拟横屏刘海（--fakesafe=左,右 逻辑像素），
+		# 用来截图核查 HUD 避让与后期暗角对齐；正常启动没有这个参数。
+		for a in OS.get_cmdline_user_args():
+			if a.begins_with("--fakesafe="):
+				var fs := a.substr(11).split(",")
+				if fs.size() >= 2:
+					_pad_l = float(fs[0])
+					_pad_r = float(fs[1])
 		return
 	var win := DisplayServer.window_get_size()
 	if win.x <= 0 or win.y <= 0:
@@ -222,6 +230,13 @@ func _read_safe_area() -> void:
 	_pad_r += 4.0 if _pad_r > 1.0 else 0.0
 	_pad_b += 6.0 if _pad_b > 1.0 else 0.0
 	_pad_t += 2.0 if _pad_t > 1.0 else 0.0
+
+
+## 安全区在当前视口里的 UV 内缩（左/上/右/下），给屏幕后期（暗角）对齐安全区用。
+func safe_insets_uv() -> Vector4:
+	if _w <= 1.0 or _h <= 1.0:
+		return Vector4.ZERO
+	return Vector4(_pad_l / _w, _pad_t / _h, _pad_r / _w, _pad_b / _h)
 
 
 func _add_layer() -> Control:

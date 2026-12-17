@@ -25,6 +25,8 @@ var _vat_glows: Array[Sprite2D] = []
 var _hero_light: PointLight2D
 var _boss_light: PointLight2D
 var _candles: Node2D          # 烛火层：Boss 阶段/重击时调用 flare() 做全场明暗呼应
+var _grade_mat: ShaderMaterial  # 全屏后期：暗角对齐安全区，刘海横屏不把可用画面压偏
+var _grade_safe_uv := Vector4(-1, -1, -1, -1)
 var _light_t := 0.0
 var _boss_light_base := 0.40
 var _boss_light_col := Color(1.0, 0.52, 0.26)
@@ -115,6 +117,9 @@ var _touchprobe_demo := false     # --touchprobe：真机触屏边界（双指�
 var _bossfx_demo := false        # --bossfx：Boss 技能特效逐招演示（仅截图验收）
 var _bossfx_t := 0.0
 var _bossfx_i := 0
+var _tgprobe_demo := false       # --tgprobe：红场里并排对比 普通/狂暴 两档预警圈（仅截图验收）
+var _tgprobe_t := 0.0
+var _tgprobe_i := 0
 var _bossfx_n := {"slam": 0, "charge_hit": 0, "charge_stop": 0, "trail": 0, "phase2": 0, "enrage": 0}
 
 # ---- 通关机器人（--bot，只用于端到端验收）----
@@ -149,6 +154,7 @@ func _ready() -> void:
 	_build_arena()
 	_build_camera()
 	_build_hud()
+	_sync_grade_safe_area()
 	if FileAccess.file_exists("res://scripts/projectile.gd"):
 		_proj = load("res://scripts/projectile.gd")
 	for a in OS.get_cmdline_user_args():
@@ -183,6 +189,10 @@ func _ready() -> void:
 			# 验收用：冻结 Boss AI，按固定节拍依次放砸地/冲锋命中/急停/二阶段/狂暴
 			_demo_run = true
 			_bossfx_demo = true
+		elif a == "--tgprobe":
+			# 验收用：把场面推进狂暴红光，左右并排 普通/狂暴 预警圈看对比度
+			_demo_run = true
+			_tgprobe_demo = true
 		elif a == "--shop":
 			# 验收用：开局就把糖铺摊开，截 UI 图
 			_shop_demo = true
@@ -301,6 +311,8 @@ func _ready() -> void:
 	Sfx.start_bgm()
 	if _bossfx_demo:
 		_setup_bossfx_demo()
+	if _tgprobe_demo:
+		_setup_tgprobe()
 	if _rage_demo and boss != null:
 		boss.hp = boss.max_hp * 0.30
 		boss._bar.queue_redraw()
@@ -1321,6 +1333,32 @@ func _bossfx_step(delta: float) -> void:
 			print("[BOSSFX] enrage")
 
 
+## --tgprobe：把场面推进狂暴红光状态，再左右并排放两档预警圈。
+## 左边是旧版血红细线（普通档），右边是狂暴档（提亮琥珀金 + 加粗脉冲描边），
+## 专门用来目检"红场里到底还看不看得清"。
+func _setup_tgprobe() -> void:
+	_setup_bossfx_demo()
+	BossFx.enrage(self, boss.position)
+	_set_boss_light(0.78, Color(1.0, 0.32, 0.14))
+	_flare_candles(1.0, Color(1.0, 0.34, 0.15))
+	if hud != null:
+		hud.set_boss_enraged()
+	_tgprobe_t = 0.0
+	_tgprobe_i = 0
+	print("[TGPROBE] armed")
+
+
+func _tgprobe_step(delta: float) -> void:
+	_tgprobe_t += delta
+	if _tgprobe_i == 0 and _tgprobe_t >= 0.15:
+		_tgprobe_i = 1
+		var c := Vector2(WORLD.x * 0.5, WORLD.y * 0.56)
+		Telegraph.warn(self, c + Vector2(-150, 46), 150.0, 1.6, "slam", Vector2.RIGHT)
+		Telegraph.warn(self, c + Vector2(150, 46), 150.0, 1.6, "slam", Vector2.RIGHT,
+			Color(1.0, 0.74, 0.36), true)
+		print("[TGPROBE] spawned")
+
+
 func _attach_boss_ai() -> void:
 	if boss == null or not ResourceLoader.exists("res://scripts/boss_ai.gd"):
 		return
@@ -1337,8 +1375,14 @@ func _attach_boss_ai() -> void:
 
 func _on_boss_telegraph(kind: String, pos: Vector2, radius: float, dur: float,
 		dir: Vector2) -> void:
-	# 前摇圈是"能不能躲开"的唯一信息来源，必须先出来
-	Telegraph.warn(self, pos, radius, dur, kind, dir)
+	# 前摇圈是"能不能躲开"的唯一信息来源，必须先出来。
+	# 狂暴阶段 Boss 特效、烛火全是赤红，同色细线在第三档以后同屏单位多、
+	# 遮挡重时会糊进背景；狂暴时提亮成琥珀金并加粗脉冲描边，把明度差拉开。
+	var urgent := boss_ai != null and boss_ai.is_enraged()
+	var tint := Color(1.0, 0.32, 0.18)
+	if urgent:
+		tint = Color(1.0, 0.74, 0.36)
+	Telegraph.warn(self, pos, radius, dur, kind, dir, tint, urgent)
 
 
 func _on_boss_strike(kind: String, pos: Vector2, radius: float, dmg: float) -> void:
@@ -1500,6 +1544,19 @@ func _build_atmosphere() -> void:
 	mat.shader = load("res://shaders/grade.gdshader")
 	grade.material = mat
 	layer.add_child(grade)
+	_grade_mat = mat
+
+
+## 全屏后期暗角对齐安全区：刘海横屏时可用画面偏在一侧，
+## 暗角要跟着安全区居中收角，不能拿整块屏硬拉成居中。
+func _sync_grade_safe_area() -> void:
+	if _grade_mat == null or hud == null or not is_instance_valid(hud):
+		return
+	var uv: Vector4 = hud.safe_insets_uv()
+	if uv != _grade_safe_uv:
+		_grade_safe_uv = uv
+		_grade_mat.set_shader_parameter("safe_insets", uv)
+		print("[GRADE] safe_insets=", uv)
 
 
 # ---------------------------------------------------------------- HUD / 触屏
@@ -1901,6 +1958,7 @@ func _apply_pause() -> void:
 
 
 func _process(delta: float) -> void:
+	_sync_grade_safe_area()
 	if hero == null:
 		return
 	if _resume_guard:
@@ -1968,6 +2026,8 @@ func _process(delta: float) -> void:
 			print("[COMBO] stone 释放，糖霜目标应触发脆裂")
 	if _bossfx_demo:
 		_bossfx_step(delta)
+	if _tgprobe_demo:
+		_tgprobe_step(delta)
 	if _bot:
 		_bot_step(delta)
 	elif _auto:
@@ -1994,7 +2054,7 @@ func _process(delta: float) -> void:
 	_vat_step(delta)
 
 	# 刷怪
-	if _result == 0 and not _bossfx_demo:
+	if _result == 0 and not _bossfx_demo and not _tgprobe_demo:
 		_wave_t -= delta
 		if _wave_t <= 0.0:
 			# 刷怪间隔从 4.6 收到 3.6。这是为了让"输出"真正影响"糖的产出"：
@@ -2030,7 +2090,7 @@ func _process(delta: float) -> void:
 
 
 func _hero_step(delta: float) -> void:
-	if _bossfx_demo:
+	if _bossfx_demo or _tgprobe_demo:
 		return
 	# 摇杆一推，就完全交给玩家：不再自动贴脸（手游里"和我抢方向"是最难受的）
 	# 移动要有惯性。以前是 position += 摇杆 * 速度，零加速零减速，
