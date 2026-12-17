@@ -82,8 +82,9 @@ jobs:
           echo "SDK_PATH=$SDK" >> "$GITHUB_ENV"
           mkdir -p ~/.config/godot ~/.android
           cat > ~/.config/godot/editor_settings-4.3.tres <<EOF
-          [resource]
+          [gd_resource type="EditorSettings" format=3]
 
+          [resource]
           export/android/android_sdk_path = "$SDK"
           export/android/java_sdk_path = "$JAVA_HOME"
           export/android/debug_keystore = "$HOME/.android/debug.keystore"
@@ -107,7 +108,7 @@ jobs:
       - name: 确认 Godot 可用
         run: |
           set -euo pipefail
-          GODOT="$(find "$HOME/godot-bin" -maxdepth 1 -type f -name 'Godot_v*' | head -1)"
+          GODOT="$(find "$HOME/godot-bin" -maxdepth 1 -type f -name 'Godot_v*' -print -quit)"
           chmod +x "$GODOT"
           echo "GODOT=$GODOT" >> "$GITHUB_ENV"
           "$GODOT" --version
@@ -127,7 +128,8 @@ jobs:
           ls -lh build/android
           test -s build/android/DireTide.apk
           echo "--- APK 关键条目 ---"
-          unzip -l build/android/DireTide.apk | grep -E 'AndroidManifest|classes|libgodot|assets/|res/mipmap' | head -20
+          # 不能接 head：pipefail 下 head 提前关管道会让 unzip 吃 SIGPIPE，整步挂掉
+          unzip -l build/android/DireTide.apk | grep -E 'AndroidManifest|classes|libgodot|assets/|res/mipmap' | sed -n '1,30p'
           APKSIGNER="$(ls -d "$SDK_PATH"/build-tools/* | sort -V | tail -1)/apksigner"
           "$APKSIGNER" verify --verbose build/android/DireTide.apk
 
