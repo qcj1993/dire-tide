@@ -274,6 +274,7 @@ func _layout_size(sz: Vector2) -> void:
 	var m := _ui_scale()
 
 	_read_safe_area()
+	_layout_result()
 	_joy_base_r = m * 0.128
 	_joy_knob_r = _joy_base_r * 0.38
 	_joy_home = Vector2(_pad_l + _w * 0.155, _h - _pad_b - _h * 0.225)
@@ -1296,32 +1297,87 @@ func _draw_panel_frame(layer: CanvasItem, rc: Rect2, a: float, edge: Color) -> v
 
 
 # ---------------------------------------------------------------- 结算卡
-## 一局打完必须有一个"停住"的画面。只弹一行横幅然后世界继续转，
-## 玩家的第一反应不是"我赢了"，而是"是不是还有什么没触发"。
+## 结算卡几何：随视口比例与安全区重算，不再写死 430×404。
+##
+## 三种比例各有一版：
+##   - 16:9（基准）：经典单列，和以前逐像素一致；
+##   - 4:3 / 16:10（更高更"方"的屏）：按 _ui_scale()/720 整体放大一档，别在中间缩成一小块；
+##   - ≥19.5:9 长屏（刘海全面屏）：换成两栏卡，左边本局数据、右边留存战绩，
+##     把两侧多出来的宽度吃进去，而不是留一大片黑边。
+## 卡片中心落在安全区里：横屏刘海/圆角只占一侧，继续按整屏居中会被压偏。
+var _res_card := Rect2()
+var _res_s := 1.0
+var _res_wide := false
+const RES_WIDE_AT := 1.9          # 16:9=1.78、4:3=1.33；19.5:9 起才算长屏
+const RES_BASE_W := 430.0
+const RES_BASE_H := 404.0
+const RES_WIDE_W := 760.0
+const RES_WIDE_H := 380.0
+
+
+func _layout_result() -> void:
+	var safe_c := Vector2(_pad_l + (_w - _pad_l - _pad_r) * 0.5,
+		_pad_t + (_h - _pad_t - _pad_b) * 0.5)
+	var safe_w := maxf(1.0, _w - _pad_l - _pad_r)
+	var safe_h := maxf(1.0, _h - _pad_t - _pad_b)
+	var aspect := _w / maxf(_h, 1.0)
+	_res_wide = aspect >= RES_WIDE_AT
+
+	var s := _ui_scale() / 720.0
+	if _res_wide:
+		# 长屏基准尺寸本身就是为 720 高设计的；只在极窄/极矮的异常视口兜底缩小
+		s = minf(s, minf(safe_h * 0.94 / RES_WIDE_H, safe_w * 0.90 / RES_WIDE_W))
+		_res_s = maxf(s, 0.62)
+		var cw := RES_WIDE_W * _res_s
+		var ch := RES_WIDE_H * _res_s
+		_res_card = Rect2(safe_c - Vector2(cw, ch) * 0.5, Vector2(cw, ch))
+		_res_btn = Rect2(_res_card.position.x + 44.0 * _res_s,
+			_card_bottom() - 72.0 * _res_s,
+			cw - 88.0 * _res_s, 46.0 * _res_s)
+	else:
+		s = minf(s, minf(safe_h * 0.92 / RES_BASE_H, safe_w * 0.88 / RES_BASE_W))
+		_res_s = maxf(s, 0.62)
+		var cw := minf(safe_w * 0.52, RES_BASE_W * _res_s)
+		var ch := RES_BASE_H * _res_s
+		_res_card = Rect2(safe_c - Vector2(cw, ch) * 0.5, Vector2(cw, ch))
+		_res_btn = Rect2(_res_card.position.x + 34.0 * _res_s,
+			_card_bottom() - 74.0 * _res_s,
+			cw - 68.0 * _res_s, 46.0 * _res_s)
+
+
+func _card_bottom() -> float:
+	return _res_card.position.y + _res_card.size.y
+
+
 func _result_btn_rect() -> Rect2:
-	var cw := minf(_w * 0.52, 430.0)
-	var ch := 404.0
-	var c := Vector2(_w * 0.5, _h * 0.5)
-	var x := c.x - cw * 0.5
-	var y := c.y - ch * 0.5
-	return Rect2(x + 34.0, y + ch - 74.0, cw - 68.0, 46.0)
+	return _res_btn
+
+
+## 把一段文字缩到给定宽度内（只缩不放），长屏右栏的战绩串靠它不溢出。
+func _fit_font(f: Font, txt: String, base: int, min_size: int, max_w: float) -> int:
+	var fs := base
+	while fs > min_size and f.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x > max_w:
+		fs -= 1
+	return fs
 
 
 func _draw_result() -> void:
 	if _result == 0 or _res_t <= 0.001:
 		return
+	if _res_card.size.x <= 1.0:
+		_layout_result()
 	var f := ThemeDB.fallback_font
 	var a := clampf(_res_t, 0.0, 1.0)
+	var s := _res_s
 	# 入场：整张卡从下方 26px 往上浮，同时淡入。只淡入会显得"糊上来"
-	var rise := (1.0 - a) * 26.0
+	var rise := (1.0 - a) * 26.0 * s
 
 	_result_layer.draw_rect(Rect2(0, 0, _w, _h), Color(0.02, 0.018, 0.016, 0.74 * a))
 
 	var win := _result == 1
-	var cw := minf(_w * 0.52, 430.0)
-	var ch := 404.0
-	var c := Vector2(_w * 0.5, _h * 0.5 + rise)
-	var card := Rect2(c.x - cw * 0.5, c.y - ch * 0.5, cw, ch)
+	var card := Rect2(_res_card.position.x, _res_card.position.y + rise,
+		_res_card.size.x, _res_card.size.y)
+	var cw := card.size.x
 
 	# 卡片：亚光深底 + 金属包边（顶部受光、四角铜包边）
 	_result_layer.draw_rect(card, Color(0.085, 0.072, 0.056, 0.96 * a))
@@ -1329,20 +1385,24 @@ func _draw_result() -> void:
 
 	var title := "夜宴开席" if win else "糖心耗尽"
 	var tcol := Color(1.0, 0.84, 0.44, a) if win else Color(0.92, 0.36, 0.30, a)
-	var tw := f.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, 34).x
-	_result_layer.draw_string(f, Vector2(c.x - tw * 0.5 + 1.5, card.position.y + 62.0 + 1.5),
-		title, HORIZONTAL_ALIGNMENT_LEFT, -1, 34, Color(0, 0, 0, 0.55 * a))
-	_result_layer.draw_string(f, Vector2(c.x - tw * 0.5, card.position.y + 62.0), title,
-		HORIZONTAL_ALIGNMENT_LEFT, -1, 34, tcol)
+	var title_fs := int(round(34.0 * s))
+	var tw := f.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, title_fs).x
+	var tx := card.position.x + cw * 0.5 - tw * 0.5
+	var ty := card.position.y + 62.0 * s
+	_result_layer.draw_string(f, Vector2(tx + 1.5 * s, ty + 1.5 * s),
+		title, HORIZONTAL_ALIGNMENT_LEFT, -1, title_fs, Color(0, 0, 0, 0.55 * a))
+	_result_layer.draw_string(f, Vector2(tx, ty), title,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, title_fs, tcol)
 
 	var sub := "糖罐已满，夜魇的宾客入席" if win else "三枚糖心燃尽，夜魇收走了你"
-	var sw := f.get_string_size(sub, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
-	_result_layer.draw_string(f, Vector2(c.x - sw * 0.5, card.position.y + 88.0), sub,
-		HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(C_TEXT.r, C_TEXT.g, C_TEXT.b, 0.66 * a))
+	var sub_fs := int(round(13.0 * s))
+	var sw := f.get_string_size(sub, HORIZONTAL_ALIGNMENT_LEFT, -1, sub_fs).x
+	_result_layer.draw_string(f, Vector2(card.position.x + cw * 0.5 - sw * 0.5, card.position.y + 88.0 * s),
+		sub, HORIZONTAL_ALIGNMENT_LEFT, -1, sub_fs, Color(C_TEXT.r, C_TEXT.g, C_TEXT.b, 0.66 * a))
 
 	# 分隔线：把标题区和数据区切开，否则四行数字会读成标题的附注
-	_result_layer.draw_line(Vector2(card.position.x + 30.0, card.position.y + 106.0),
-		Vector2(card.end.x - 30.0, card.position.y + 106.0),
+	_result_layer.draw_line(Vector2(card.position.x + 30.0 * s, card.position.y + 106.0 * s),
+		Vector2(card.end.x - 30.0 * s, card.position.y + 106.0 * s),
 		Color(C_EDGE_DIM.r, C_EDGE_DIM.g, C_EDGE_DIM.b, 0.45 * a), 1.0)
 
 	# 用时/击杀破纪录时挂一个星号：玩家要知道"这次比上次好"，而不只是看到数字
@@ -1354,22 +1414,8 @@ func _draw_result() -> void:
 		["存入夜宴", "%d 颗" % int(_res_stats.get("candy", 0))],
 		["装备", "%d / %d" % [int(_res_stats.get("gear", 0)), Items.MAX_SLOTS]],
 	]
-	var ry := card.position.y + 136.0
-	for i in rows.size():
-		var y := ry + float(i) * 30.0
-		_result_layer.draw_string(f, Vector2(card.position.x + 44.0, y), String(rows[i][0]),
-			HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(C_TEXT.r, C_TEXT.g, C_TEXT.b, 0.62 * a))
-		var v: String = String(rows[i][1])
-		var hot_row := (i == 0 and new_time) or (i == 1 and new_kills)
-		var vc := Color(1.0, 0.86, 0.56, 0.95 * a) if not hot_row else Color(1.0, 0.96, 0.70, a)
-		var vw := f.get_string_size(v, HORIZONTAL_ALIGNMENT_LEFT, -1, 17).x
-		_result_layer.draw_string(f, Vector2(card.end.x - 44.0 - vw, y), v,
-			HORIZONTAL_ALIGNMENT_LEFT, -1, 17, vc)
 
-	# 留存区：和本局数据之间隔一条线，否则六行数字会连成一片读不出层次
-	_result_layer.draw_line(Vector2(card.position.x + 30.0, card.position.y + 266.0),
-		Vector2(card.end.x - 30.0, card.position.y + 266.0),
-		Color(C_EDGE_DIM.r, C_EDGE_DIM.g, C_EDGE_DIM.b, 0.45 * a), 1.0)
+	# 留存区数据（单列/两栏共用）
 	var best_sec := int(_res_stats.get("best_secs", 0))
 	# 战绩必须整行都来自同一个 stats：演示局不写存档，stats 里就没有 wins/games，
 	# 这时候若去读 Records 全局数据，会出现"0 胜 / 0 局 · 最近 胜胜"这种自相矛盾。
@@ -1380,30 +1426,115 @@ func _draw_result() -> void:
 	# 没有历史时别留一个"最近 "的半截句子；有了才补胜负序列
 	if not marks.is_empty():
 		record_txt += "  ·  最近 " + marks
-	var rec_row := [
-		["最快通关", Records.fmt_time(best_sec)],
-		["战绩", record_txt],
-	]
-	for i in rec_row.size():
-		var y := card.position.y + 290.0 + float(i) * 29.0
-		_result_layer.draw_string(f, Vector2(card.position.x + 44.0, y), String(rec_row[i][0]),
-			HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(C_EDGE.r, C_EDGE.g, C_EDGE.b, 0.72 * a))
-		var v: String = String(rec_row[i][1])
-		var fs := 14 if i == 0 else 12
-		var vw := f.get_string_size(v, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
-		_result_layer.draw_string(f, Vector2(card.end.x - 44.0 - vw, y), v,
-			HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.86, 0.82, 0.70, 0.90 * a))
 
-	# 再来一局
-	var btn := _result_btn_rect()
-	btn.position.y += rise
+	if _res_wide:
+		_draw_result_wide(card, a, s, rows, new_time, new_kills, best_sec, record_txt)
+	else:
+		_draw_result_single(card, a, s, rows, new_time, new_kills, best_sec, record_txt)
+
+	# 再来一局（布局里算好的几何，随入场一起上浮）
+	var btn := Rect2(_res_btn.position.x, _res_btn.position.y + rise,
+		_res_btn.size.x, _res_btn.size.y)
 	var hot := 0.5 + 0.5 * sin(Time.get_ticks_msec() * 0.004)
 	_result_layer.draw_rect(btn, Color(0.30, 0.22, 0.10, 0.85 * a))
 	_result_layer.draw_rect(btn, Color(1.0, 0.80, 0.42, (0.55 + 0.35 * hot) * a), false, 1.8)
 	var bt := "再来一局"
-	var bw := f.get_string_size(bt, HORIZONTAL_ALIGNMENT_LEFT, -1, 17).x
-	_result_layer.draw_string(f, Vector2(btn.get_center().x - bw * 0.5, btn.position.y + 30.0),
-		bt, HORIZONTAL_ALIGNMENT_LEFT, -1, 17, Color(1.0, 0.90, 0.66, a))
+	var btn_fs := int(round(17.0 * s))
+	var bw := f.get_string_size(bt, HORIZONTAL_ALIGNMENT_LEFT, -1, btn_fs).x
+	_result_layer.draw_string(f, Vector2(btn.get_center().x - bw * 0.5, btn.position.y + 30.0 * s),
+		bt, HORIZONTAL_ALIGNMENT_LEFT, -1, btn_fs, Color(1.0, 0.90, 0.66, a))
+
+
+## 16:9 / 4:3 / 16:10：经典单列，所有偏移乘 s（s=1 时与原版一致）。
+func _draw_result_single(card: Rect2, a: float, s: float, rows: Array,
+		new_time: bool, new_kills: bool, best_sec: int, record_txt: String) -> void:
+	var f := ThemeDB.fallback_font
+	var row_label_fs := int(round(14.0 * s))
+	var row_value_fs := int(round(17.0 * s))
+	var ry := card.position.y + 136.0 * s
+	for i in rows.size():
+		var y := ry + float(i) * 30.0 * s
+		_result_layer.draw_string(f, Vector2(card.position.x + 44.0 * s, y), String(rows[i][0]),
+			HORIZONTAL_ALIGNMENT_LEFT, -1, row_label_fs, Color(C_TEXT.r, C_TEXT.g, C_TEXT.b, 0.62 * a))
+		var v: String = String(rows[i][1])
+		var hot_row := (i == 0 and new_time) or (i == 1 and new_kills)
+		var vc := Color(1.0, 0.86, 0.56, 0.95 * a) if not hot_row else Color(1.0, 0.96, 0.70, a)
+		var vw := f.get_string_size(v, HORIZONTAL_ALIGNMENT_LEFT, -1, row_value_fs).x
+		_result_layer.draw_string(f, Vector2(card.end.x - 44.0 * s - vw, y), v,
+			HORIZONTAL_ALIGNMENT_LEFT, -1, row_value_fs, vc)
+
+	# 留存区：和本局数据之间隔一条线，否则六行数字会连成一片读不出层次
+	_result_layer.draw_line(Vector2(card.position.x + 30.0 * s, card.position.y + 266.0 * s),
+		Vector2(card.end.x - 30.0 * s, card.position.y + 266.0 * s),
+		Color(C_EDGE_DIM.r, C_EDGE_DIM.g, C_EDGE_DIM.b, 0.45 * a), 1.0)
+	var rec_label_fs := int(round(13.0 * s))
+	var rec_row := [["最快通关", Records.fmt_time(best_sec)], ["战绩", record_txt]]
+	for i in rec_row.size():
+		var y := card.position.y + (290.0 + float(i) * 29.0) * s
+		_result_layer.draw_string(f, Vector2(card.position.x + 44.0 * s, y), String(rec_row[i][0]),
+			HORIZONTAL_ALIGNMENT_LEFT, -1, rec_label_fs, Color(C_EDGE.r, C_EDGE.g, C_EDGE.b, 0.72 * a))
+		var v: String = String(rec_row[i][1])
+		var base_fs := int(round((14.0 if i == 0 else 12.0) * s))
+		var lw := f.get_string_size(String(rec_row[i][0]), HORIZONTAL_ALIGNMENT_LEFT, -1, rec_label_fs).x
+		var avail := card.size.x - 88.0 * s - lw - 16.0 * s
+		var fs := _fit_font(f, v, base_fs, maxi(9, int(round(10.0 * s))), avail)
+		var vw := f.get_string_size(v, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+		_result_layer.draw_string(f, Vector2(card.end.x - 44.0 * s - vw, y), v,
+			HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.86, 0.82, 0.70, 0.90 * a))
+
+
+## 长屏（≥19.5:9）：两栏。左栏本局四项，右栏留存战绩（标签在上、数值在下），
+## 中间竖线分隔；底部横线收口，再往下是通栏的「再来一局」。
+func _draw_result_wide(card: Rect2, a: float, s: float, rows: Array,
+		new_time: bool, new_kills: bool, best_sec: int, record_txt: String) -> void:
+	var f := ThemeDB.fallback_font
+	var left := card.position.x
+	var right := card.end.x
+	var top := card.position.y
+	var split_x := left + card.size.x * 0.48
+
+	# 竖分隔：从内容起点到数据区底部
+	_result_layer.draw_line(Vector2(split_x, top + 122.0 * s), Vector2(split_x, top + 256.0 * s),
+		Color(C_EDGE_DIM.r, C_EDGE_DIM.g, C_EDGE_DIM.b, 0.38 * a), 1.0)
+
+	# 左栏：本局四项
+	var label_fs := int(round(14.0 * s))
+	var value_fs := int(round(17.0 * s))
+	for i in rows.size():
+		var y := top + (140.0 + float(i) * 32.0) * s
+		_result_layer.draw_string(f, Vector2(left + 48.0 * s, y), String(rows[i][0]),
+			HORIZONTAL_ALIGNMENT_LEFT, -1, label_fs, Color(C_TEXT.r, C_TEXT.g, C_TEXT.b, 0.62 * a))
+		var v: String = String(rows[i][1])
+		var hot_row := (i == 0 and new_time) or (i == 1 and new_kills)
+		var vc := Color(1.0, 0.86, 0.56, 0.95 * a) if not hot_row else Color(1.0, 0.96, 0.70, a)
+		var vw := f.get_string_size(v, HORIZONTAL_ALIGNMENT_LEFT, -1, value_fs).x
+		_result_layer.draw_string(f, Vector2(split_x - 30.0 * s - vw, y), v,
+			HORIZONTAL_ALIGNMENT_LEFT, -1, value_fs, vc)
+
+	# 右栏：留存战绩，标签在上、数值在下，数值过宽时自动缩字不溢出
+	var rx := split_x + 32.0 * s
+	var avail := right - 44.0 * s - rx
+	var tag_fs := int(round(11.0 * s))
+	var tag_col := Color(C_EDGE.r, C_EDGE.g, C_EDGE.b, 0.72 * a)
+	_result_layer.draw_string(f, Vector2(rx, top + 140.0 * s), "最快通关",
+		HORIZONTAL_ALIGNMENT_LEFT, -1, tag_fs, tag_col)
+	var best_txt := Records.fmt_time(best_sec)
+	var best_fs := int(round(18.0 * s))
+	best_fs = _fit_font(f, best_txt, best_fs, int(round(13.0 * s)), avail)
+	_result_layer.draw_string(f, Vector2(rx, top + 164.0 * s), best_txt,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, best_fs, Color(0.90, 0.86, 0.74, 0.92 * a))
+
+	_result_layer.draw_string(f, Vector2(rx, top + 202.0 * s), "战绩",
+		HORIZONTAL_ALIGNMENT_LEFT, -1, tag_fs, tag_col)
+	var rec_fs := int(round(14.0 * s))
+	rec_fs = _fit_font(f, record_txt, rec_fs, int(round(9.0 * s)), avail)
+	_result_layer.draw_string(f, Vector2(rx, top + 226.0 * s), record_txt,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, rec_fs, Color(0.86, 0.82, 0.70, 0.90 * a))
+
+	# 底部收口线
+	_result_layer.draw_line(Vector2(left + 30.0 * s, top + 282.0 * s),
+		Vector2(right - 30.0 * s, top + 282.0 * s),
+		Color(C_EDGE_DIM.r, C_EDGE_DIM.g, C_EDGE_DIM.b, 0.45 * a), 1.0)
 
 
 # ---------------------------------------------------------------- 受击红晕
@@ -1416,21 +1547,25 @@ func _draw_pause() -> void:
 	var f := ThemeDB.fallback_font
 	_pause_layer.draw_rect(Rect2(Vector2.ZERO, Vector2(_w, _h)),
 		Color(0.025, 0.030, 0.026, 0.62))
-	var cy := _h * 0.5
+	# 尺寸跟 _ui_scale（和按钮同一把尺）走：4:3 上不会随 _h 一起涨得比图标还大；
+	# 位置落在安全区中心：长屏刘海在左边时继续按整屏居中会明显偏左。
+	var u := _ui_scale()
+	var cx := _pad_l + (_w - _pad_l - _pad_r) * 0.5
+	var cy := _pad_t + (_h - _pad_t - _pad_b) * 0.5
 	# 两道竖条 + 标题，和右上角那个键同一个语言
-	var ic := Vector2(_w * 0.5, cy - _h * 0.075)
-	var s := _h * 0.020
+	var ic := Vector2(cx, cy - u * 0.075)
+	var s := u * 0.020
 	_pause_layer.draw_rect(Rect2(ic + Vector2(-s * 0.95, -s * 1.15), Vector2(s * 0.68, s * 2.3)),
 		Color(C_WARM.r, C_WARM.g, C_WARM.b, 0.94))
 	_pause_layer.draw_rect(Rect2(ic + Vector2(s * 0.27, -s * 1.15), Vector2(s * 0.68, s * 2.3)),
 		Color(C_WARM.r, C_WARM.g, C_WARM.b, 0.94))
-	_pause_layer.draw_string(f, Vector2(0, cy + _h * 0.005), "已暂停",
-		HORIZONTAL_ALIGNMENT_CENTER, _w, int(_h * 0.048), C_TEXT)
-	_pause_layer.draw_line(Vector2(_w * 0.5 - _h * 0.10, cy + _h * 0.042),
-		Vector2(_w * 0.5 + _h * 0.10, cy + _h * 0.042),
+	_pause_layer.draw_string(f, Vector2(cx - _w * 0.5, cy + u * 0.005), "已暂停",
+		HORIZONTAL_ALIGNMENT_CENTER, _w, int(u * 0.048), C_TEXT)
+	_pause_layer.draw_line(Vector2(cx - u * 0.10, cy + u * 0.042),
+		Vector2(cx + u * 0.10, cy + u * 0.042),
 		Color(C_EDGE_DIM.r, C_EDGE_DIM.g, C_EDGE_DIM.b, 0.55), 1.4, true)
-	_pause_layer.draw_string(f, Vector2(0, cy + _h * 0.100), "点任意位置继续 · 本局已冻结",
-		HORIZONTAL_ALIGNMENT_CENTER, _w, int(_h * 0.026),
+	_pause_layer.draw_string(f, Vector2(cx - _w * 0.5, cy + u * 0.100), "点任意位置继续 · 本局已冻结",
+		HORIZONTAL_ALIGNMENT_CENTER, _w, int(u * 0.026),
 		Color(C_TEXT.r, C_TEXT.g, C_TEXT.b, 0.70))
 
 

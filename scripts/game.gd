@@ -114,6 +114,7 @@ var _pausehold_demo := false      # --pausehold：手指压着摇杆时切后台
 var _hitprobe_demo := false       # --hitprobe：量右上角设置键的触摸热区
 var _shopprobe_demo := false      # --shopprobe：量商店卡片尺寸与命中（两列三行重做版）
 var _touchprobe_demo := false     # --touchprobe：真机触屏边界（双指同键/旋转/双击重开）
+var _resprobe_demo := false       # --resprobe：结算卡在 16:9/4:3/16:10/20:9/21:9/小窗 的几何断言
 var _bossfx_demo := false        # --bossfx：Boss 技能特效逐招演示（仅截图验收）
 var _bossfx_t := 0.0
 var _bossfx_i := 0
@@ -180,6 +181,10 @@ func _ready() -> void:
 			# 验收用：双指同键去重 / 旋转时清手指状态 / 双击再来一局不重复重开、不误起杆
 			_demo_run = true
 			_touchprobe_demo = true
+		elif a == "--resprobe":
+			# 验收用：结算卡随比例（长屏两栏 / 4:3 放大 / 小窗兜底）与安全区居中的几何断言
+			_demo_run = true
+			_resprobe_demo = true
 		elif a == "--auto":
 			_auto = true
 		elif a == "--walk":
@@ -366,6 +371,8 @@ func _ready() -> void:
 		_run_shopprobe_demo()
 	if _touchprobe_demo:
 		_run_touchprobe_demo()
+	if _resprobe_demo:
+		_run_resprobe_demo()
 
 
 ## --pause：按一次暂停、停两秒、再继续。三件事一起验：
@@ -416,6 +423,70 @@ func _run_pausehold_demo() -> void:
 ## --hitprobe：右上角三个设置键（暂停/静音/糖铺）到底有多好点。
 ## 三件事：图标范围内必须命中自己；44pt 热区环上不能有"死区"；热区外不能还是自己。
 ## 同时用旧规则（圆×1.35，且先到先得）跑同一组采样，把"改前差多少"量出来。
+## --resprobe：结算卡自适应布局断言。
+## 三种版式各自钉死一个形状：16:9 必须与原版逐像素一致、4:3 按 1.12 放大、
+## 长屏（20:9/21:9）两栏 760x380；外加"卡在界内 / 按钮在卡内 / 居中"和
+## 刘海安全区下卡片让开左 56u（中心右移 28u）的断言。
+func _run_resprobe_demo() -> void:
+	await get_tree().create_timer(0.6, true, false, true).timeout
+	var ok := true
+	var w0: float = hud._w
+	var h0: float = hud._h
+	var specs := [
+		["16:9", Vector2(1280, 720)],
+		["4:3", Vector2(1280, 960)],
+		["16:10", Vector2(1280, 800)],
+		["20:9", Vector2(1600, 720)],
+		["21:9", Vector2(1867, 720)],
+		["小窗", Vector2(960, 540)],
+	]
+	for sp: Array in specs:
+		var name := String(sp[0])
+		var sz: Vector2 = sp[1]
+		hud._layout_size(sz)
+		var card: Rect2 = hud._res_card
+		var btn: Rect2 = hud._res_btn
+		var want_wide: bool = sz.x / sz.y >= Hud.RES_WIDE_AT
+		var inside: bool = card.position.x >= -0.01 and card.position.y >= -0.01 \
+			and card.end.x <= sz.x + 0.01 and card.end.y <= sz.y + 0.01
+		var btn_in: bool = card.grow(0.01).encloses(btn)
+		var centered: bool = card.get_center().distance_to(sz * 0.5) < 0.5
+		var wide_ok: bool = hud._res_wide == want_wide
+		var hit_ok: bool = hud._result_btn_rect() == btn and btn.has_point(btn.get_center())
+		var shape_ok := true
+		if name == "16:9":
+			shape_ok = is_equal_approx(hud._res_s, 1.0) and absf(card.size.x - 430.0) < 0.1 \
+				and absf(card.size.y - 404.0) < 0.1 \
+				and btn.position.distance_to(Vector2(459.0, 488.0)) < 0.1
+		elif name == "4:3":
+			shape_ok = absf(hud._res_s - 1.12) < 0.001 and absf(card.size.y - 452.48) < 0.1
+		elif name == "20:9" or name == "21:9":
+			shape_ok = hud._res_wide and absf(card.size.x - 760.0) < 0.1 \
+				and absf(card.size.y - 380.0) < 0.1
+		var row_ok: bool = inside and btn_in and centered and wide_ok and hit_ok and shape_ok
+		if not row_ok:
+			ok = false
+		print("[RESPROBE] ", name, " ", int(sz.x), "x", int(sz.y), " 两栏=", hud._res_wide,
+			" s=", snappedf(hud._res_s, 0.001), " 卡=", snappedf(card.size.x, 0.1), "x",
+			snappedf(card.size.y, 0.1), " 居中=", centered, " 在界内=", inside,
+			" 按钮在卡内=", btn_in, " -> ", "PASS" if row_ok else "FAIL")
+
+	# 安全区：长屏横屏刘海只在左侧占 56u 时，卡片中心应右移 28u，且左缘不压进刘海
+	hud._layout_size(Vector2(1600, 720))
+	hud._pad_l = 56.0
+	hud._layout_result()
+	var card2: Rect2 = hud._res_card
+	var shift := card2.get_center().x - 800.0
+	var safe_ok: bool = absf(shift - 28.0) < 0.1 and card2.position.x >= 56.0
+	if not safe_ok:
+		ok = false
+	print("[RESPROBE] 刘海 56u 卡片右移=", snappedf(shift, 0.1), "（应 28） left=",
+		snappedf(card2.position.x, 0.1), " >= 56 -> ", "PASS" if safe_ok else "FAIL")
+	hud._pad_l = 0.0
+	hud._layout_size(Vector2(w0, h0))
+	print("[RESPROBE] 全部 -> ", "PASS" if ok else "FAIL")
+
+
 func _run_hitprobe_demo() -> void:
 	await get_tree().create_timer(0.6, true, false, true).timeout
 	# 按最保守的 iPhone SE 横屏算：屏高 375pt / 逻辑高 720 → 1u≈0.521pt
