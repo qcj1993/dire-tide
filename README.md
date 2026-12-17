@@ -75,6 +75,9 @@ godot --path . --resolution 1280x720
 - 模板缓存里只留 `android_debug.apk / android_release.apk / android_source.zip / version.txt`
 - 预设图标：`icon_192.png`（桌面）、`icon_adaptive_fg_432.png`（前景，透明底 272 居中）、
   `icon_adaptive_bg_432.png`（深色底 `#0d0e0d`）
+- CI 踩坑：① `editor_settings-4.3.tres` 第一行必须是 `[gd_resource type="EditorSettings" format=3]`，
+  只写 `[resource]` 会报 `Unrecognized file type: resource`；② `set -o pipefail` 下 `unzip -l ... | grep ... | head`
+  会因 head 提前关管道让 unzip 吃 SIGPIPE 整步失败（APK 其实已经签好了），改用 `sed -n '1,30p'` 读完管道
 
 产物：Actions → 对应 run → Artifacts → `DireTide-android-apk`（`DireTide.apk`，约 35~45MB，release 模板，已签名）。
 本机无 Android SDK/JDK，安卓包只走云端构建。
