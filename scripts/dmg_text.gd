@@ -22,6 +22,24 @@ var _life := LIFE
 static var _recent: Array = []
 const _CLASH_R := 40.0
 const _CLASH_T := 300
+## 同屏飘字上限：AOE 清场 + 跳跳糖溅射时一秒能冒出二三十个数字，
+## 每个都是独立 Node2D 在 _process + queue_redraw。封顶 24 个，
+## 超出的伤害数字直接丢（逻辑伤害不受影响），连携提示字宽限到 28。
+const MAX_LIVE := 24
+static var _live := 0
+static var _skipped := 0
+
+
+static func reset_stats() -> void:
+	_skipped = 0
+
+
+static func stats() -> Dictionary:
+	return {"live": _live, "max_live": MAX_LIVE, "skipped": _skipped}
+
+
+static func _on_exit() -> void:
+	_live = maxi(0, _live - 1)
 
 
 static func _spawn_pos(pos: Vector2) -> Vector2:
@@ -46,6 +64,9 @@ static func _spawn_pos(pos: Vector2) -> Vector2:
 
 static func pop(parent: Node, pos: Vector2, amount: int, crit: bool = false,
 		tint: Color = Color(0, 0, 0, 0)) -> Node2D:
+	if _live >= MAX_LIVE:
+		_skipped += 1
+		return null
 	var n := DmgText.new()
 	n._amount = amount
 	n._crit = crit
@@ -55,11 +76,16 @@ static func pop(parent: Node, pos: Vector2, amount: int, crit: bool = false,
 	n.z_index = 120
 	parent.add_child(n)
 	n.global_position = _spawn_pos(pos)
+	_live += 1
+	n.tree_exiting.connect(_on_exit)
 	return n
 
 
 ## 连携提示文字（如"焦糖脆裂"）。比数字大一档、停留久一点，才压得住同屏的伤害字。
 static func label(parent: Node, pos: Vector2, text: String, tint: Color) -> Node2D:
+	if _live >= MAX_LIVE + 4:
+		_skipped += 1
+		return null
 	var n := DmgText.new()
 	n._label = text
 	n._color = tint
@@ -68,6 +94,8 @@ static func label(parent: Node, pos: Vector2, text: String, tint: Color) -> Node
 	n.z_index = 121
 	parent.add_child(n)
 	n.global_position = _spawn_pos(pos)
+	_live += 1
+	n.tree_exiting.connect(_on_exit)
 	return n
 
 

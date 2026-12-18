@@ -25,6 +25,7 @@ var _vat_glows: Array[Sprite2D] = []
 var _hero_light: PointLight2D
 var _boss_light: PointLight2D
 var _candles: Node2D          # 烛火层：Boss 阶段/重击时调用 flare() 做全场明暗呼应
+var _boss_aura: BossAura = null  # Boss 阶段气场：二阶段琥珀雾 / 狂暴赤红雾 + 余烬（常驻可读）
 var _grade_mat: ShaderMaterial  # 全屏后期：暗角对齐安全区，刘海横屏不把可用画面压偏
 var _grade_safe_uv := Vector4(-1, -1, -1, -1)
 var _light_t := 0.0
@@ -104,6 +105,9 @@ var _codex_want := false         # --codex：打开招式说明（配合 --menu 
 var _heroprobe_demo := false     # --heroprobe：选人/图鉴几何与切换断言
 var _atkprobe_demo := false      # --atkprobe：三英雄普攻动作/弹道/命中断言
 var _atkdemo := false            # --atkdemo：定时普攻截图演示（配合 --hero= 与 --cap）
+var _fxprobe_demo := false       # --fxprobe：高波次同屏特效预算/回收/清场压力断言
+var _p2probe_demo := false       # --p2probe：Boss 二阶段气场 / 冲锋残影 / 狂暴 / 击杀渐隐断言
+var _p2demo := false             # --p2demo：一阶段→二阶段→狂暴 气场与残影定时截图演示
 var _atk_demo_t := 0.0
 var _atk_demo_next := 0.45
 var _atk_dummy: Unit = null      # 演示/验收用固定靶（不进 creeps）
@@ -134,7 +138,7 @@ var _bossfx_i := 0
 var _tgprobe_demo := false       # --tgprobe：红场里并排对比 普通/狂暴 两档预警圈（仅截图验收）
 var _tgprobe_t := 0.0
 var _tgprobe_i := 0
-var _bossfx_n := {"slam": 0, "charge_hit": 0, "charge_stop": 0, "trail": 0, "phase2": 0, "enrage": 0}
+var _bossfx_n := {"slam": 0, "charge_hit": 0, "charge_stop": 0, "trail": 0, "ghost": 0, "phase2": 0, "enrage": 0}
 
 # ---- 通关机器人（--bot，只用于端到端验收）----
 # 它会自己打怪、攒糖、回罐存糖、够了就买装备。
@@ -152,6 +156,8 @@ var _bot_gear_n := 2             # 机器人要买几件装备（--botbuy=N）
 
 func _ready() -> void:
 	rng.seed = 20261211
+	Fx.reset_stats()
+	DmgText.reset_stats()
 	_build_ground()
 	_build_decor()
 	_build_banquet()
@@ -195,6 +201,19 @@ func _ready() -> void:
 			# 验收用：静置假人 + 定时普攻，配合 --cap 截出手/飞行/命中
 			_demo_run = true
 			_atkdemo = true
+		elif a == "--fxprobe":
+			# 验收用：同屏特效预算（软线削粒/硬线跳过/优先级只缩粒/回收归零）+
+			# 14 只小兵围一圈真实清场，校验峰值不越线、飘字不超上限
+			_demo_run = true
+			_fxprobe_demo = true
+		elif a == "--p2probe":
+			# 验收用：一阶段无气场无残影 → 二阶段常驻气场+冲锋 ADD 残影 → 狂暴换色 → 击杀渐隐
+			_demo_run = true
+			_p2probe_demo = true
+		elif a == "--p2demo":
+			# 验收用：Boss 同画面定时演示 一阶段冲锋 / 二阶段气场+火影 / 狂暴气场
+			_demo_run = true
+			_p2demo = true
 		elif a == "--pause":
 			# 验收用：1.6s 后按一次暂停、停 2s 再继续，截遮罩并核对局内时间冻住
 			_demo_run = true
@@ -372,6 +391,9 @@ func _ready() -> void:
 		_apply_pause()
 	if _bossfx_demo:
 		_setup_bossfx_demo()
+	if _p2demo:
+		_setup_bossfx_demo()
+		_run_p2demo()
 	if _tgprobe_demo:
 		_setup_tgprobe()
 	if _rage_demo and boss != null:
@@ -435,6 +457,10 @@ func _ready() -> void:
 		_run_heroprobe_demo()
 	if _atkprobe_demo:
 		_run_atkprobe_demo()
+	if _fxprobe_demo:
+		_run_fxprobe_demo()
+	if _p2probe_demo:
+		_run_p2probe_demo()
 
 
 ## --pause：按一次暂停、停两秒、再继续。三件事一起验：
@@ -1218,8 +1244,8 @@ func buy(id: String) -> bool:
 	Sfx.play("buy", -4.0)
 	# 买到的瞬间必须有反馈：脚下的环 + 身上炸开的糖屑 + 震一下
 	var col: Color = it["color"]
-	Fx.ring(self, hero.position, col, 88.0, 0.52)
-	Fx.burst(self, hero.position + Vector2(0, -float(hero.def["height"]) * 0.55), col, 20, 260.0)
+	Fx.ring(self, hero.position, col, 88.0, 0.52, true)
+	Fx.burst(self, hero.position + Vector2(0, -float(hero.def["height"]) * 0.55), col, 20, 260.0, true)
 	_shake = maxf(_shake, 0.30)
 	if hud != null:
 		hud.show_banner("%s · 已装备" % String(it["name"]))
@@ -1444,6 +1470,10 @@ func _build_entities() -> void:
 	entities.add_child(boss)
 	_add_boss_light(boss)
 	_attach_boss_ai()
+	_boss_aura = BossAura.new()
+	_boss_aura.name = "BossAura"
+	boss.add_child(_boss_aura)
+	_boss_aura.position = Vector2.ZERO
 
 	# 五个小怪围成半弧：既要有包围感，又不能叠成一坨
 	var spots := [
@@ -1509,6 +1539,8 @@ func _bossfx_step(delta: float) -> void:
 			BossFx.phase_shift(self, boss.position)
 			_set_boss_light(0.58, Color(1.0, 0.62, 0.30))
 			_flare_candles(0.55, Color(1.0, 0.78, 0.36))
+			if _boss_aura != null:
+				_boss_aura.set_phase(1)
 			if hud != null:
 				hud.set_boss_phase2()
 			print("[BOSSFX] phase_shift")
@@ -1516,9 +1548,204 @@ func _bossfx_step(delta: float) -> void:
 			BossFx.enrage(self, boss.position)
 			_set_boss_light(0.78, Color(1.0, 0.32, 0.14))
 			_flare_candles(1.0, Color(1.0, 0.34, 0.15))
+			if _boss_aura != null:
+				_boss_aura.set_phase(2)
 			if hud != null:
 				hud.set_boss_enraged()
 			print("[BOSSFX] enrage")
+
+
+## --p2probe：Boss 二阶段气场（BossAura）与冲锋残影的接线/回收断言。
+## A 一阶段：气场关、冲锋不留残影 → B 血量过 62% 线走真实 AI 信号出二阶段气场 →
+## C 二阶段冲锋每拍 1 尊 ADD 残影、计数增长、0.45s 内回收 →
+## D 血量过 35% 线转狂暴：气场换赤红档，砸地会鼓动气场 →
+## E 击杀 Boss：气场渐隐，active/visible 归零（不常驻、不泄漏）。
+func _run_p2probe_demo() -> void:
+	await get_tree().create_timer(0.35, true, false, true).timeout
+	_setup_bossfx_demo()
+	_invuln = 60.0
+	await get_tree().create_timer(0.15, true, false, true).timeout
+	var ok := true
+	var aura: BossAura = _boss_aura
+	if aura == null or boss == null or boss_ai == null:
+		print("[P2PROBE] 缺 BossAura/Boss/BossAI -> FAIL")
+		get_tree().quit()
+		return
+
+	# A. 一阶段
+	var st_a: Dictionary = aura.state()
+	var g0 := int(_bossfx_n["ghost"])
+	var tr0 := int(_bossfx_n["trail"])
+	_on_boss_dash_trail(boss.position + Vector2(46.0, 18.0), Vector2.LEFT)
+	var st_a2: Dictionary = aura.state()
+	var a_ok: bool = int(st_a["phase"]) == 0 and not bool(st_a["active"]) \
+		and not bool(st_a["visible"]) and _p2_ghost_count() == 0 \
+		and int(_bossfx_n["ghost"]) == g0 and int(_bossfx_n["trail"]) == tr0 + 1 \
+		and float(st_a2["k"]) < 0.01
+	ok = ok and a_ok
+	print("[P2PROBE] A 一阶段 气场(phase=%d active=%s visible=%s) 残影=%d 计数+%d -> %s" % [
+		int(st_a["phase"]), str(st_a["active"]), str(st_a["visible"]),
+		_p2_ghost_count(), int(_bossfx_n["ghost"]) - g0, "PASS" if a_ok else "FAIL"])
+
+	# B. 二阶段：血量压到 60%，让冻住的 BossAI 跑几帧发真实 phase2 信号
+	boss.hp = boss.max_hp * 0.60
+	await _p2_flip_ai()
+	await get_tree().create_timer(0.80, true, false, true).timeout
+	var st_b: Dictionary = aura.state()
+	var dbg: Dictionary = debug_state()
+	var b_ok: bool = boss_ai.is_phase2() and int(_bossfx_n["phase2"]) == 1 \
+		and int(st_b["phase"]) == 1 and float(st_b["k"]) > 0.5 \
+		and bool(st_b["active"]) and bool(st_b["visible"]) \
+		and int(dbg["boss_aura"].get("phase", -1)) == 1
+	ok = ok and b_ok
+	print("[P2PROBE] B 二阶段 信号=%d phase%d k=%.2f active=%s visible=%s -> %s" % [
+		int(_bossfx_n["phase2"]), int(st_b["phase"]), float(st_b["k"]),
+		str(st_b["active"]), str(st_b["visible"]), "PASS" if b_ok else "FAIL"])
+
+	# C. 二阶段冲锋：4 拍拖尾 → 4 尊 ADD 残影
+	var g1 := int(_bossfx_n["ghost"])
+	var tr1 := int(_bossfx_n["trail"])
+	for i in 4:
+		_on_boss_dash_trail(boss.position + Vector2(40.0 - float(i) * 42.0, 18.0), Vector2.LEFT)
+	var live_g := _p2_ghost_count()
+	var add_ok := _p2_ghost_add_ok()
+	var st_c: Dictionary = aura.state()
+	var c_ok: bool = int(_bossfx_n["ghost"]) == g1 + 4 and int(_bossfx_n["trail"]) == tr1 + 4 \
+		and live_g == 4 and add_ok and float(st_c["surge"]) > 0.0
+	ok = ok and c_ok
+	print("[P2PROBE] C 二阶段残影 生成=%d ADD=%s 存活=%d surge=%.2f -> %s" % [
+		int(_bossfx_n["ghost"]) - g1, str(add_ok), live_g, float(st_c["surge"]),
+		"PASS" if c_ok else "FAIL"])
+	await get_tree().create_timer(0.45, true, false, true).timeout
+	var gone := _p2_ghost_count()
+	var c2_ok: bool = gone == 0
+	ok = ok and c2_ok
+	print("[P2PROBE] C2 残影回收 存活=%d(期望 0) -> %s" % [gone, "PASS" if c2_ok else "FAIL"])
+
+	# D. 狂暴：血量压到 30% → 真实 enraged 信号 → 气场换赤红档；砸地鼓动气场
+	boss.hp = boss.max_hp * 0.30
+	await _p2_flip_ai()
+	await get_tree().create_timer(0.55, true, false, true).timeout
+	var st_d: Dictionary = aura.state()
+	var d_ok: bool = boss_ai.is_enraged() and int(_bossfx_n["enrage"]) == 1 \
+		and int(st_d["phase"]) == 2 and float(st_d["k"]) > 0.5 \
+		and bool(st_d["active"]) and bool(st_d["visible"])
+	await get_tree().create_timer(0.85, true, false, true).timeout
+	var s0 := float(aura.state()["surge"])
+	_on_boss_strike("slam", boss.position + Vector2(520.0, 0.0), 120.0, 1.0)
+	var s1 := float(aura.state()["surge"])
+	d_ok = d_ok and int(_bossfx_n["slam"]) == 1 and s1 > s0 + 0.5 and s1 >= 1.0
+	ok = ok and d_ok
+	print("[P2PROBE] D 狂暴 phase%d k=%.2f active=%s 砸地 surge %.2f->%.2f -> %s" % [
+		int(st_d["phase"]), float(st_d["k"]), str(st_d["active"]), s0, s1,
+		"PASS" if d_ok else "FAIL"])
+
+	# E. 击杀：气场渐隐收场，不常驻
+	_on_kill(boss)
+	var st_e0: Dictionary = aura.state()
+	await get_tree().create_timer(1.30, true, false, true).timeout
+	var st_e: Dictionary = aura.state()
+	var e_ok: bool = boss.dead and int(st_e0["phase"]) == 0 and float(st_e0["k_to"]) == 0.0 \
+		and not bool(st_e["active"]) and not bool(st_e["visible"]) and float(st_e["k"]) == 0.0
+	ok = ok and e_ok
+	print("[P2PROBE] E 击杀渐隐 phase%d k=%.2f active=%s visible=%s -> %s" % [
+		int(st_e["phase"]), float(st_e["k"]), str(st_e["active"]), str(st_e["visible"]),
+		"PASS" if e_ok else "FAIL"])
+	print("[P2PROBE] 全部 -> ", "PASS" if ok else "FAIL")
+	get_tree().quit()
+
+
+## 让被冻结的 BossAI 跑 3 帧：只为按真实血量阈值发出 phase2 / enraged 信号。
+func _p2_flip_ai() -> void:
+	if boss_ai == null:
+		return
+	boss_ai.set_process(true)
+	for i in 3:
+		await get_tree().process_frame
+	boss_ai.set_process(false)
+
+
+## 残影节点：直接挂在 game 下、top_level、z_index=-3、ADD 混合的 Sprite2D（只有 charge_ghost 会这样建）。
+func _p2_ghost_nodes() -> Array:
+	var out: Array = []
+	for ch in get_children():
+		if ch is Sprite2D and ch.top_level and ch.z_index == -3 \
+				and ch.material is CanvasItemMaterial \
+				and (ch.material as CanvasItemMaterial).blend_mode == CanvasItemMaterial.BLEND_MODE_ADD:
+			out.append(ch)
+	return out
+
+
+func _p2_ghost_count() -> int:
+	return _p2_ghost_nodes().size()
+
+
+func _p2_ghost_add_ok() -> bool:
+	var nodes := _p2_ghost_nodes()
+	if nodes.is_empty():
+		return false
+	for ch in nodes:
+		var c: Color = ch.modulate
+		if maxf(c.r, maxf(c.g, c.b)) < 1.4 or c.a <= 0.0:
+			return false
+	return true
+
+
+## --p2demo：三档形态同画面演示，配合 --cap 定时截图目检。
+##   0.35~0.90s  一阶段冲锋：只有尘与拖痕（无气场、无残影）
+##   ~1.55s      二阶段：phase_shift 爆闪 + 琥珀气场常驻
+##   2.65~3.26s  二阶段冲锋：每拍一尊 ADD 火影拖在身后
+##   ~4.11s      狂暴：赤红气场 + 余烬更密
+##   5.21~5.82s  狂暴冲锋：更红更亮的残影
+##   ~6.54s      狂暴砸地：气场被鼓一下
+func _run_p2demo() -> void:
+	_invuln = 60.0
+	await get_tree().create_timer(0.35, true, false, true).timeout
+	if boss == null or boss_ai == null or _boss_aura == null:
+		print("[P2DEMO] 缺 Boss/BossAI/BossAura")
+		return
+	var dir := Vector2.LEFT
+	var base: Vector2 = boss.position + Vector2(36.0, 16.0)
+	var p_end := base
+	# 一阶段冲锋
+	for i in 10:
+		p_end = base - Vector2(float(i) * 34.0, float(i % 2) * 2.0)
+		_on_boss_dash_trail(p_end, dir)
+		await get_tree().create_timer(0.055, true, false, true).timeout
+	_on_boss_dash_stop(p_end, dir)
+	print("[P2DEMO] p1_charge trail=%d ghost=%d aura=%s" % [
+		int(_bossfx_n["trail"]), int(_bossfx_n["ghost"]), str(_boss_aura.state())])
+	await get_tree().create_timer(0.65, true, false, true).timeout
+	# 二阶段（走真实信号）
+	boss.hp = boss.max_hp * 0.60
+	await _p2_flip_ai()
+	print("[P2DEMO] phase2 signal=%d aura=%s" % [int(_bossfx_n["phase2"]), str(_boss_aura.state())])
+	await get_tree().create_timer(1.10, true, false, true).timeout
+	# 二阶段冲锋
+	for i in 11:
+		p_end = base - Vector2(float(i) * 34.0, float(i % 2) * 2.0)
+		_on_boss_dash_trail(p_end, dir)
+		await get_tree().create_timer(0.055, true, false, true).timeout
+	_on_boss_dash_stop(p_end, dir)
+	print("[P2DEMO] p2_charge trail=%d ghost=%d aura=%s" % [
+		int(_bossfx_n["trail"]), int(_bossfx_n["ghost"]), str(_boss_aura.state())])
+	await get_tree().create_timer(0.85, true, false, true).timeout
+	# 狂暴（走真实信号）
+	boss.hp = boss.max_hp * 0.30
+	await _p2_flip_ai()
+	print("[P2DEMO] enrage signal=%d aura=%s" % [int(_bossfx_n["enrage"]), str(_boss_aura.state())])
+	await get_tree().create_timer(1.10, true, false, true).timeout
+	# 狂暴冲锋
+	for i in 11:
+		p_end = base - Vector2(float(i) * 34.0, float(i % 2) * 2.0)
+		_on_boss_dash_trail(p_end, dir)
+		await get_tree().create_timer(0.055, true, false, true).timeout
+	_on_boss_dash_stop(p_end, dir)
+	print("[P2DEMO] rage_charge trail=%d ghost=%d aura=%s" % [
+		int(_bossfx_n["trail"]), int(_bossfx_n["ghost"]), str(_boss_aura.state())])
+	await get_tree().create_timer(0.72, true, false, true).timeout
+	_on_boss_strike("slam", boss.position + Vector2(64.0, 34.0), 150.0, 1.0)
+	print("[P2DEMO] rage_slam aura=%s" % str(_boss_aura.state()))
 
 
 ## --tgprobe：把场面推进狂暴红光状态，再左右并排放两档预警圈。
@@ -1677,6 +1904,174 @@ func _run_atkprobe_demo() -> void:
 	print("[ATKPROBE] 三英雄普攻动作+弹道+命中 -> ", "PASS" if ok else "FAIL")
 
 
+## --fxprobe：高波次同屏特效预算自测。
+## A 低负载不减粒 → B 过软线只削不跳 → C 过硬线普通特效跳过、step/ring/nova 也让位 →
+## C2 优先级（技能/Boss）到硬线也不消失、只缩到最少粒子 →
+## D 定时回收后计数归零（不泄漏）→ E 14 只小兵围一圈用 nova→stone 真实清场，
+## 校验击杀结算完整、峰值不越硬线、飘字不超上限。
+func _run_fxprobe_demo() -> void:
+	await get_tree().create_timer(0.35, true, false, true).timeout
+	for c in creeps:
+		if is_instance_valid(c):
+			c.queue_free()
+	creeps.clear()
+	_wave_t = 9999.0
+	if arena != null:
+		arena.active = false
+	if boss_ai != null:
+		boss_ai.set_process(false)
+	if boss != null and is_instance_valid(boss):
+		boss.visible = false
+		boss.position = hero.position + Vector2(4000, 0)
+	_auto = false
+	_joy = Vector2.ZERO
+	_hint_stage = 6
+	_invuln = 60.0
+	await get_tree().create_timer(0.15, true, false, true).timeout
+	Fx.reset_stats()
+	DmgText.reset_stats()
+	var ok := true
+	var hp := hero.position + Vector2(0, -40)
+
+	# A. 低负载：粒子数保持原值，不削不跳
+	var emit_before := int(Fx.stats()["live_emit"])
+	Fx.burst(self, hp, Color(1.0, 0.8, 0.4), 16, 200.0)
+	Fx.ring(self, hp, Color(1.0, 0.8, 0.4), 80.0, 0.30)
+	Fx.spark(self, hp, Vector2.RIGHT, Color(1.0, 0.9, 0.6))
+	var st_a: Dictionary = Fx.stats()
+	var amounts_a := _fx_emitter_amounts()
+	var a_ok: bool = int(st_a["live_emit"]) - emit_before == 2 \
+		and int(st_a["skipped"]) == 0 and int(st_a["thinned"]) == 0 \
+		and amounts_a.has(16) and amounts_a.has(12)
+	ok = ok and a_ok
+	print("[FXPROBE] A 低负载 emit+%d amounts=%s skip=%d thin=%d -> %s" % [
+		int(st_a["live_emit"]) - emit_before, str(amounts_a), int(st_a["skipped"]),
+		int(st_a["thinned"]), "PASS" if a_ok else "FAIL"])
+
+	# B. 软线：填到软线后，再发 16 粒 → 只剩 9 粒（16*0.55=8.8）
+	var fill_n := 0
+	while int(Fx.stats()["live_emit"]) < Fx.SOFT_PARTICLES and fill_n < 80:
+		Fx.burst(self, hp, Color(1.0, 0.7, 0.3), 10, 120.0)
+		fill_n += 1
+	var th0 := int(Fx.stats()["thinned"])
+	var sk0 := int(Fx.stats()["skipped"])
+	Fx.burst(self, hp, Color(1.0, 0.7, 0.3), 16, 120.0)
+	var st_b: Dictionary = Fx.stats()
+	var amounts_b := _fx_emitter_amounts()
+	var want_thin := maxi(4, int(round(16.0 * 0.55)))
+	var b_ok: bool = int(st_b["thinned"]) == th0 + 1 and int(st_b["skipped"]) == sk0 \
+		and amounts_b.has(want_thin)
+	ok = ok and b_ok
+	print("[FXPROBE] B 软线削粒 emit=%d/%d thin=%d->%d 末发=%s 期望=%d -> %s" % [
+		int(st_b["live_emit"]), Fx.SOFT_PARTICLES, th0, int(st_b["thinned"]),
+		str(amounts_b), want_thin, "PASS" if b_ok else "FAIL"])
+
+	# C. 硬线：继续灌到 36 个发射器，后续普通发全部跳过；step/drop/ring/nova 也让位
+	for i in 60:
+		Fx.burst(self, hp, Color(1.0, 0.6, 0.3), 12, 120.0)
+	var st_c: Dictionary = Fx.stats()
+	var sk_c := int(st_c["skipped"])
+	var emit_c := int(st_c["live_emit"])
+	var peak_c := int(st_c["peak_emit"])
+	var drop_ok: bool = Fx.drop()
+	var sk_d := int(Fx.stats()["skipped"])
+	Fx.step(self, hero.position, 20.0)
+	Fx.ring(self, hp, Color(1, 0.8, 0.4), 60.0, 0.3)
+	Fx.nova(self, hp, Color(1, 0.8, 0.4), 100.0)
+	var st_c2: Dictionary = Fx.stats()
+	var c_ok: bool = emit_c <= Fx.HARD_PARTICLES and sk_c > sk0 \
+		and peak_c <= Fx.HARD_PARTICLES and drop_ok and int(st_c2["skipped"]) == sk_d + 3 \
+		and _fx_gpu_count() == int(st_c2["live_emit"])
+	ok = ok and c_ok
+	print("[FXPROBE] C 硬线限量 emit=%d/%d peak=%d skip=%d 三件跳过=%d drop=%s gpu=%d -> %s" % [
+		emit_c, Fx.HARD_PARTICLES, peak_c, sk_c, int(st_c2["skipped"]) - sk_d,
+		str(drop_ok), _fx_gpu_count(), "PASS" if c_ok else "FAIL"])
+
+	# C2. 优先级（技能/Boss）：到硬线也不消失，只缩到一半粒子
+	var emit_p0 := int(Fx.stats()["live_emit"])
+	var sk_p0 := int(Fx.stats()["skipped"])
+	Fx.burst(self, hp, Color(1.0, 0.5, 0.2), 22, 300.0, true)
+	var st_p: Dictionary = Fx.stats()
+	var amounts_p := _fx_emitter_amounts()
+	var p_ok: bool = int(st_p["skipped"]) == sk_p0 and int(st_p["live_emit"]) == emit_p0 + 1 \
+		and int(st_p["live_emit"]) <= Fx.HARD_PARTICLES_PRIO \
+		and amounts_p.has(maxi(4, int(round(22.0 * 0.5))))
+	ok = ok and p_ok
+	print("[FXPROBE] C2 优先级 emit=%d<=%d 末发=%s -> %s" % [
+		int(st_p["live_emit"]), Fx.HARD_PARTICLES_PRIO, str(amounts_p),
+		"PASS" if p_ok else "FAIL"])
+
+	# D. 回收：等自动释放全部走完，live 计数必须归零（不泄漏）
+	await get_tree().create_timer(1.35, true, false, true).timeout
+	var st_d: Dictionary = Fx.stats()
+	var d_ok: bool = int(st_d["live_nodes"]) == 0 and int(st_d["live_emit"]) == 0
+	ok = ok and d_ok
+	print("[FXPROBE] D 回收归零 live_nodes=%d live_emit=%d spawned=%d -> %s" % [
+		int(st_d["live_nodes"]), int(st_d["live_emit"]), int(st_d["spawned"]),
+		"PASS" if d_ok else "FAIL"])
+
+	# E. 真实清场：14 只小兵围一圈，nova（挂霜）→ stone（脆裂清场）
+	var center: Vector2 = hero.position
+	hero.facing = 1.0
+	# 静态站位：全部落在 stone 落点（hero + 46）半径 132 内，保证 14 只全被清掉
+	var offs := [
+		Vector2(24, -66), Vector2(90, -58), Vector2(128, -14), Vector2(126, 36),
+		Vector2(74, 62), Vector2(20, 60), Vector2(-34, 48), Vector2(-62, 14),
+		Vector2(-58, -34), Vector2(-18, -58), Vector2(58, -30), Vector2(66, 22),
+		Vector2(8, 6), Vector2(34, 36),
+	]
+	for i in offs.size():
+		var c2 := Unit.new()
+		c2.setup("brute" if i % 5 == 0 else "creep", 1)
+		c2.max_hp = 100.0
+		c2.hp = 100.0
+		c2.position = center + offs[i]
+		entities.add_child(c2)
+		creeps.append(c2)
+	var kills0 := _kills
+	_cd["nova"] = 0.0
+	_cast_skill("nova")
+	await get_tree().create_timer(0.30, true, false, true).timeout
+	_cd["stone"] = 0.0
+	_cast_skill("stone")
+	var samp_t := 0.0
+	var max_dt_live := 0
+	while samp_t < 1.1:
+		await get_tree().process_frame
+		samp_t += get_process_delta_time()
+		max_dt_live = maxi(max_dt_live, int(DmgText.stats()["live"]))
+	await get_tree().create_timer(0.25, true, false, true).timeout
+	var st_e: Dictionary = Fx.stats()
+	var killed := _kills - kills0
+	var e_ok: bool = killed >= 13 and int(st_e["peak_emit"]) <= Fx.HARD_PARTICLES_PRIO \
+		and int(st_e["peak_nodes"]) <= Fx.HARD_NODES + Fx.PRIO_NODE_SLACK \
+		and max_dt_live <= DmgText.MAX_LIVE + 4
+	ok = ok and e_ok
+	print("[FXPROBE] E 14 怪清场 kills=%d peak_emit=%d<=%d peak_nodes=%d<=%d dmgtext_max=%d/%d skip=%d thin=%d -> %s" % [
+		killed, int(st_e["peak_emit"]), Fx.HARD_PARTICLES_PRIO,
+		int(st_e["peak_nodes"]), Fx.HARD_NODES + Fx.PRIO_NODE_SLACK,
+		max_dt_live, DmgText.MAX_LIVE + 4, int(st_e["skipped"]), int(st_e["thinned"]),
+		"PASS" if e_ok else "FAIL"])
+	print("[FXPROBE] 全部 -> ", "PASS" if ok else "FAIL")
+	get_tree().quit()
+
+
+func _fx_emitter_amounts() -> Array:
+	var out: Array = []
+	for ch in get_children():
+		if ch is GPUParticles2D:
+			out.append(int(ch.amount))
+	return out
+
+
+func _fx_gpu_count() -> int:
+	var n := 0
+	for ch in get_children():
+		if ch is GPUParticles2D:
+			n += 1
+	return n
+
+
 func _attach_boss_ai() -> void:
 	if boss == null or not ResourceLoader.exists("res://scripts/boss_ai.gd"):
 		return
@@ -1705,6 +2100,8 @@ func _on_boss_telegraph(kind: String, pos: Vector2, radius: float, dur: float,
 
 func _on_boss_strike(kind: String, pos: Vector2, radius: float, dmg: float) -> void:
 	var enraged := boss_ai != null and boss_ai.is_enraged()
+	if _boss_aura != null:
+		_boss_aura.surge(1.15 if kind == "slam" else 0.75)
 	if kind == "slam":
 		# 石像的砸地不再是"主角焦糖陨石的放大版"：震波、地裂、飞石、尘环、余火
 		# 全部走 BossFx 专属一套，和主角的焦糖金技能在体量和形变上彻底分开。
@@ -1732,13 +2129,22 @@ func _on_boss_strike(kind: String, pos: Vector2, radius: float, dmg: float) -> v
 
 
 func _on_boss_dash_trail(pos: Vector2, dir: Vector2) -> void:
-	BossFx.charge_trail(self, pos, dir, boss_ai != null and boss_ai.is_enraged())
+	var er := boss_ai != null and boss_ai.is_enraged()
+	var p2 := boss_ai != null and boss_ai.is_phase2()
+	# 二阶段起冲锋沿路留 ADD 残影（一阶段只有尘）：阶段差异在冲锋途中也一眼可辨
+	var ghosts: int = BossFx.charge_trail(self, pos, dir, er, boss, p2)
 	_bossfx_n["trail"] = int(_bossfx_n["trail"]) + 1
+	if ghosts > 0:
+		_bossfx_n["ghost"] = int(_bossfx_n["ghost"]) + ghosts
+	if p2 and _boss_aura != null:
+		_boss_aura.surge(0.45)
 
 
 func _on_boss_dash_stop(pos: Vector2, dir: Vector2) -> void:
 	var er := boss_ai != null and boss_ai.is_enraged()
 	BossFx.charge_stop(self, pos, dir, er)
+	if _boss_aura != null:
+		_boss_aura.surge(0.9 if er else 0.6)
 	_flare_candles(0.26 if er else 0.20, Color(1.0, 0.66, 0.24))
 	_bossfx_n["charge_stop"] = int(_bossfx_n["charge_stop"]) + 1
 	_shake = maxf(_shake, 0.38)
@@ -1749,6 +2155,8 @@ func _on_boss_phase2() -> void:
 	BossFx.phase_shift(self, boss.position)
 	_bossfx_n["phase2"] = int(_bossfx_n["phase2"]) + 1
 	_set_boss_light(0.58, Color(1.0, 0.62, 0.30))
+	if _boss_aura != null:
+		_boss_aura.set_phase(1)
 	_flare_candles(0.55, Color(1.0, 0.78, 0.36))
 	_shake = maxf(_shake, 0.85)
 	Sfx.play("stone", -6.0, 0.85)
@@ -1762,6 +2170,8 @@ func _on_boss_enraged() -> void:
 	BossFx.enrage(self, boss.position)
 	_bossfx_n["enrage"] = int(_bossfx_n["enrage"]) + 1
 	_set_boss_light(0.78, Color(1.0, 0.32, 0.14))
+	if _boss_aura != null:
+		_boss_aura.set_phase(2)
 	_flare_candles(1.0, Color(1.0, 0.34, 0.15))
 	_shake = maxf(_shake, 1.3)
 	if hud != null:
@@ -1994,7 +2404,9 @@ func _aoe(center: Vector2, radius: float, dmg: float, color: Color, kind: String
 	var shatters := 0
 	var shatter_pos := Vector2.ZERO
 	var has_shatter := false
-	for c in creeps:
+	# 用副本遍历：_on_kill 会 creeps.erase(u)，边遍历边删会让后面的目标被跳过——
+	# 表现为 AOE 一次清 14 只只结算 7 只（漏掉的没糖、没死亡特效、还留在数组里）
+	for c: Unit in creeps.duplicate():
 		if c.dead:
 			continue
 		if c.position.distance_to(center) <= radius + float(c.def["hurt_r"]) * 0.6:
@@ -2060,6 +2472,8 @@ func _on_kill(u: Unit) -> void:
 	u.die()
 	if u == boss:
 		# Boss 不销毁：留尸体当"已击杀"的地标
+		if _boss_aura != null:
+			_boss_aura.stop()
 		u.modulate = Color(0.55, 0.50, 0.48, 1.0)
 		_shake = 1.4
 		if hud != null:
@@ -2090,7 +2504,7 @@ func _damage_hero(amount: float, from: Vector2) -> void:
 		hero.die()
 		# 不再整体压暗：倒地这个动作本身就是"死了"的信号，
 		# 再叠一层 38% 透明度只会让人觉得"模型丢了"
-		Fx.burst(self, hero.position + Vector2(0, -40), Color(0.9, 0.3, 0.2), 24, 300.0)
+		Fx.burst(self, hero.position + Vector2(0, -40), Color(0.9, 0.3, 0.2), 24, 300.0, true)
 		_joy = Vector2.ZERO
 		_hero_vel = Vector2.ZERO
 		_revives = maxi(0, _revives - 1)
@@ -2109,8 +2523,8 @@ func _revive() -> void:
 	hero.modulate = Color(1, 1, 1, 1)
 	hero.position = Vector2(WORLD.x * 0.5, WORLD.y * 0.56) + Vector2(-90, 30)
 	_invuln = 1.2
-	Fx.ring(self, hero.position, Color(0.55, 0.95, 0.55), 96.0, 0.5)
-	Fx.burst(self, hero.position + Vector2(0, -40), Color(0.6, 1.0, 0.6), 18, 200.0)
+	Fx.ring(self, hero.position, Color(0.55, 0.95, 0.55), 96.0, 0.5, true)
+	Fx.burst(self, hero.position + Vector2(0, -40), Color(0.6, 1.0, 0.6), 18, 200.0, true)
 	Sfx.play("shield", -10.0, 1.15)
 
 
@@ -2388,7 +2802,8 @@ func _process(delta: float) -> void:
 	_vat_step(delta)
 
 	# 刷怪
-	if _result == 0 and not _bossfx_demo and not _tgprobe_demo:
+	if _result == 0 and not _bossfx_demo and not _tgprobe_demo \
+			and not _p2demo and not _p2probe_demo:
 		_wave_t -= delta
 		if _wave_t <= 0.0:
 			# 刷怪间隔从 4.6 收到 3.6。这是为了让"输出"真正影响"糖的产出"：
@@ -2403,11 +2818,13 @@ func _process(delta: float) -> void:
 			_dead_t -= delta
 			if _dead_t <= 0.0:
 				_revive()
-	elif _result == 0:
+	elif _result == 0 and not _fxprobe_demo and not _p2demo and not _p2probe_demo:
 		_hero_step(delta)
 		_creep_step(delta)
 
-	_separate()
+	# 特效预算探针要静态靶：不推挤、不追击，位置和数量才可控
+	if not _fxprobe_demo and not _p2demo and not _p2probe_demo:
+		_separate()
 	_update_occluders()
 	_update_lights(delta)
 
@@ -2424,7 +2841,8 @@ func _process(delta: float) -> void:
 
 
 func _hero_step(delta: float) -> void:
-	if _bossfx_demo or _tgprobe_demo or _atkprobe_demo or _atkdemo:
+	if _bossfx_demo or _tgprobe_demo or _atkprobe_demo or _atkdemo or _fxprobe_demo \
+			or _p2demo or _p2probe_demo:
 		return
 	# 摇杆一推，就完全交给玩家：不再自动贴脸（手游里"和我抢方向"是最难受的）
 	# 移动要有惯性。以前是 position += 摇杆 * 速度，零加速零减速，
@@ -2596,7 +3014,7 @@ func _vat_step(delta: float) -> void:
 			if _vat_fill >= 1.0 and _result == 0:
 				_won = true
 				_shake = 1.0
-				Fx.ring(self, hero.position, Color(1.0, 0.78, 0.32), 260.0, 0.8)
+				Fx.ring(self, hero.position, Color(1.0, 0.78, 0.32), 260.0, 0.8, true)
 				_finish(true)
 		break
 
@@ -2606,7 +3024,7 @@ func _on_tier_up() -> void:
 	# 涨档要有明确的"加压"信号：屏幕轻震 + 一条横幅 + 一声闷响。
 	# 不做提示的话，玩家只会觉得"怎么突然打不动了"，而不会意识到是自己拖太久了。
 	_shake = maxf(_shake, 0.35)
-	Fx.ring(self, hero.position, Color(1.0, 0.46, 0.30), 320.0, 0.7)
+	Fx.ring(self, hero.position, Color(1.0, 0.46, 0.30), 320.0, 0.7, true)
 	Sfx.play("stone", -14.0, 0.72)
 	if hud != null:
 		hud.show_banner("糖潮上涌 · 第 %d 波" % _tier)
@@ -2911,7 +3329,7 @@ func _fire(src: Unit, tgt: Unit) -> void:
 	_on_hit(to, tgt, src)
 
 
-func _on_hit(pos: Vector2, target: Node, src: Unit) -> void:
+func _on_hit(pos: Vector2, target, src: Unit) -> void:
 	_hits += 1
 	if target == null or not is_instance_valid(target) or not (target is Unit):
 		return
@@ -3016,10 +3434,13 @@ func debug_state() -> Dictionary:
 		"nodes": Performance.get_monitor(Performance.OBJECT_NODE_COUNT),
 		"fx_nodes": get_child_count(),
 		"fx_types": _child_hist(),
+		"fx_budget": Fx.stats(),
+		"dmgtext": DmgText.stats(),
 		"hero": hero.state(),
 		"boss": boss.state() if is_instance_valid(boss) else null,
 		"boss_ai": boss_ai.state_name() if boss_ai != null else "",
 		"bossfx": _bossfx_n.duplicate(),
+		"boss_aura": _boss_aura.state() if _boss_aura != null and is_instance_valid(_boss_aura) else {},
 		"creeps_alive": creeps.filter(func(c): return is_instance_valid(c) and not c.dead).size(),
 		"brutes_alive": creeps.filter(func(c): return is_instance_valid(c) and not c.dead and c.kind == "brute").size(),
 		"units": units.slice(0, 3),

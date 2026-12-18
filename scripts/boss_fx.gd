@@ -347,20 +347,65 @@ static func slam(parent: Node, pos: Vector2, radius: float = 150.0, enraged: boo
 	_debris(parent, pos, 15 if enraged else 9, pal, radius * 2.3)
 	_dust_ring(parent, pos, radius, 9 if enraged else 7, smoke)
 	_embers(parent, pos + Vector2(0, -10), hot, 12 if enraged else 7, radius * 0.55, 170.0)
-	Fx.burst(parent, pos + Vector2(0, -10), ember.lightened(0.15), 22, 360.0)
-	Fx.burst(parent, pos + Vector2(0, -26), hot, 10, 220.0)
-	Fx.smoke(parent, pos + Vector2(0, -8), smoke, radius * 0.46)
+	Fx.burst(parent, pos + Vector2(0, -10), ember.lightened(0.15), 22, 360.0, true)
+	Fx.burst(parent, pos + Vector2(0, -26), hot, 10, 220.0, true)
+	Fx.smoke(parent, pos + Vector2(0, -8), smoke, radius * 0.46, -50, true)
 
 
 # ---------------------------------------------------------------- 冲锋
+## 二阶段冲锋残影：沿冲锋路径每一拍留一尊 ADD 发光剪影（一阶段**不画**，
+## 一阶段只留地面尘土）。这是二/三阶段与一阶段在"冲锋途中"最直接的辨识差：
+## 不是靠数值快一点，而是它拖着一整条火影追过来。
+## 取 Boss 当前贴图的纹理/翻转/缩放复刻；各自 0.27s 淡出回收，不常驻。
+static func charge_ghost(parent: Node, pos: Vector2, boss: Unit,
+		enraged: bool = false) -> Sprite2D:
+	if boss == null or not is_instance_valid(boss):
+		return null
+	var sp = boss.get("_sprite")
+	if sp == null or not is_instance_valid(sp) or sp.texture == null:
+		return null
+	var pal := _pal(enraged)
+	var ember: Color = pal["ember"]
+	var g := Sprite2D.new()
+	g.texture = sp.texture
+	g.top_level = true
+	g.z_index = -3              # 单位之下、贴地环之上：残影是"身后的热度"，不盖脸
+	var gm := CanvasItemMaterial.new()
+	gm.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+	g.material = gm
+	g.flip_h = sp.flip_h
+	g.scale = sp.scale * 1.015
+	# 乘到 2 倍以上的亮度才让暗岩体也透出剪影（纯 1 倍只有裂缝在亮）
+	if enraged:
+		g.modulate = Color(ember.r * 2.6, ember.g * 1.25, ember.b * 0.9, 0.82)
+	else:
+		g.modulate = Color(ember.r * 2.1, ember.g * 1.45, ember.b * 0.95, 0.72)
+	parent.add_child(g)
+	g.position = pos + Vector2(0.0, float(sp.position.y))
+	var base_s: Vector2 = g.scale
+	var t := g.create_tween()
+	t.set_parallel(true)
+	t.tween_property(g, "modulate:a", 0.0, 0.27).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	t.tween_property(g, "scale", base_s * 1.05, 0.27).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	t.chain().tween_callback(g.queue_free)
+	return g
+
+
 ## 冲锋途中：每 0.04s 调一次，只做便宜的拖尾（拖痕 + 尘 + 偶发余火）。
-static func charge_trail(parent: Node, pos: Vector2, dir: Vector2, enraged: bool = false) -> void:
+## phase2=true 时额外沿路留一尊 ADD 残影（二阶段折返连撞的读法来源），
+## 狂暴时残影更红更亮、拖痕掺赤色余烬。返回本拍生成的残影数（0/1）。
+static func charge_trail(parent: Node, pos: Vector2, dir: Vector2, enraged: bool = false,
+		boss: Unit = null, phase2: bool = false) -> int:
 	var pal := _pal(enraged)
 	var smoke: Color = pal["smoke"]
 	var ember: Color = pal["ember"]
 	# 地上拖痕：踩过去留下一条暗痕
 	_blot(parent, pos + Vector2(randf_range(-14, 14), -6), randf_range(62.0, 88.0), 0.56,
 		Color(0.09, 0.06, 0.05, 0.34), -5)
+	if phase2:
+		# 二阶段：拖痕里掺一层被碾过的余烬色（不是纯黑），和地面尘拉开
+		_blot(parent, pos + Vector2(randf_range(-10, 10), -4), randf_range(80.0, 108.0), 0.5,
+			Color(ember.r, ember.g * 0.7, ember.b * 0.6, 0.20 if not enraged else 0.27), -4)
 	# 脚下扬尘：往冲锋反方向甩
 	var back := -dir
 	var puff := _blot(parent, pos + back * 18.0 + Vector2(0, -8),
@@ -373,9 +418,15 @@ static func charge_trail(parent: Node, pos: Vector2, dir: Vector2, enraged: bool
 	t.tween_property(puff, "scale", puff.scale * 1.6, 0.42)
 	t.chain().tween_property(puff, "modulate:a", 0.0, 0.24)
 	t.chain().tween_callback(puff.queue_free)
-	# 偶尔甩出一粒余火
-	if randf() < 0.55:
-		_embers(parent, pos + Vector2(0, -16), ember.lightened(0.15), 1, 22.0, 90.0)
+	# 偶尔甩出几粒余火（二阶段更密更高）
+	if randf() < (0.85 if phase2 else 0.55):
+		_embers(parent, pos + Vector2(0, -16), ember.lightened(0.15), 2 if phase2 else 1,
+			22.0, 96.0 if enraged else 84.0)
+	var ghosts := 0
+	if phase2 and boss != null:
+		if charge_ghost(parent, pos, boss, enraged) != null:
+			ghosts = 1
+	return ghosts
 
 
 ## 冲锋撞到主角：方向性冲击。dir 是冲锋方向。
@@ -420,7 +471,7 @@ static func charge_hit(parent: Node, pos: Vector2, dir: Vector2, enraged: bool =
 	for i in range(5):
 		var a := base_a + randf_range(-0.55, 0.55)
 		Fx.spark(parent, c, Vector2(cos(a), sin(a)),
-			core if i % 2 == 0 else hot)
+			core if i % 2 == 0 else hot, true)
 	# 短地裂 + 少量飞石（往冲锋方向甩）
 	SkillFx._ring_wave(parent, pos, ember, 84.0, 0.30, 0.0, 0.9)
 	SkillFx._ring_wave(parent, pos, hot, 48.0, 0.22, 0.045, 0.75)
@@ -474,8 +525,8 @@ static func phase_shift(parent: Node, pos: Vector2) -> void:
 	SkillFx._ring_wave(parent, foot, ember, 190.0, 0.52, 0.0, 0.95)
 	SkillFx._ring_wave(parent, foot, hot, 118.0, 0.34, 0.05, 0.85)
 	_embers(parent, foot + Vector2(0, -30), hot, 12, 62.0, 230.0)
-	Fx.burst(parent, chest, hot, 24, 340.0)
-	Fx.burst(parent, chest, ember, 14, 180.0)
+	Fx.burst(parent, chest, hot, 24, 340.0, true)
+	Fx.burst(parent, chest, ember, 14, 180.0, true)
 	_dust_ring(parent, foot, 118.0, 8, pal["smoke"])
 	_streaks(parent, chest, hot, 10, 38.0, 130.0, 2.6, 0.28)
 	SkillFx._haze(parent, foot, ember, 300.0, 0.16, 0.45)
@@ -506,7 +557,7 @@ static func phase_shift(parent: Node, pos: Vector2) -> void:
 	)
 	SkillFx._after(parent, 0.36, func() -> void:
 		SkillFx._ring_wave(parent, foot, hot, 150.0, 0.36, 0.0, 0.75)
-		Fx.burst(parent, chest, hot, 12, 260.0)
+		Fx.burst(parent, chest, hot, 12, 260.0, true)
 	)
 
 
@@ -529,7 +580,7 @@ static func enrage(parent: Node, pos: Vector2) -> void:
 	SkillFx._ring_wave(parent, foot, hot, 88.0, 0.30, 0.04, 0.85)
 	_cracks(parent, foot, 120.0, 9, 8.0, pal)
 	_streaks(parent, chest, hot, 14, 36.0, 145.0, 3.2, 0.26)
-	Fx.burst(parent, chest, ember, 24, 360.0)
+	Fx.burst(parent, chest, ember, 24, 360.0, true)
 	_dust_ring(parent, foot, 120.0, 8, smoke)
 	_embers(parent, foot + Vector2(0, -20), hot, 10, 70.0, 200.0)
 	SkillFx._haze(parent, foot, ember, 330.0, 0.20, 0.50)
@@ -538,7 +589,7 @@ static func enrage(parent: Node, pos: Vector2) -> void:
 	SkillFx._after(parent, 0.32, func() -> void:
 		SkillFx._ring_wave(parent, foot, ember, 224.0, 0.56, 0.0, 0.92)
 		SkillFx._ring_wave(parent, foot, hot, 132.0, 0.34, 0.04, 0.75)
-		Fx.burst(parent, chest, hot, 16, 300.0)
+		Fx.burst(parent, chest, hot, 16, 300.0, true)
 		_embers(parent, foot + Vector2(0, -24), ember.lightened(0.1), 9, 96.0, 220.0)
 		_dust_ring(parent, foot, 150.0, 6, smoke)
 		_cracks(parent, foot, 90.0, 4, 5.0, pal, false)
@@ -547,7 +598,7 @@ static func enrage(parent: Node, pos: Vector2) -> void:
 	SkillFx._after(parent, 0.64, func() -> void:
 		SkillFx._ring_wave(parent, foot, Color(1.0, 0.24, 0.12), 286.0, 0.68, 0.0, 1.0)
 		SkillFx._ring_wave(parent, foot, hot, 176.0, 0.42, 0.05, 0.80)
-		Fx.burst(parent, chest, hot, 20, 340.0)
+		Fx.burst(parent, chest, hot, 20, 340.0, true)
 		_embers(parent, foot + Vector2(0, -30), hot, 12, 120.0, 240.0)
 		_streaks(parent, foot + Vector2(0, -10), hot, 16, 70.0, 250.0, 3.0, 0.30)
 	)

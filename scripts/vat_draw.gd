@@ -35,11 +35,18 @@ const WALL_IN := Color(0.075, 0.055, 0.042)
 
 var fill := 0.0
 var _t := 0.0
+var _redraw_acc := 0.0
+## 糖罐是全场最重的矢量绘制（一个罐子一次 _draw 有 200+ 条绘制命令，场上有 5 个）。
+## 液面气泡本身很慢，20fps 已经看不出区别；每帧重画 5 遍纯属浪费。
+const REDRAW_DT := 0.05
 
 
 func _process(delta: float) -> void:
 	_t += delta
-	queue_redraw()
+	_redraw_acc += delta
+	if _redraw_acc >= REDRAW_DT:
+		_redraw_acc = 0.0
+		queue_redraw()
 
 
 func _ellipse(c: Vector2, rx: float, ry: float, n: int = 34) -> PackedVector2Array:

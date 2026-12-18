@@ -425,7 +425,7 @@ func _step_dust(gait: float) -> void:
 	if host == null:
 		return
 	Fx.step(host, position + Vector2(randf_range(-5.0, 5.0), -2.0),
-		float(def["push_r"]) * (0.42 + 0.36 * gait))
+		float(def["push_r"]) * (0.42 + 0.36 * gait), kind == "hero")
 
 
 func face_to(dir_x: float) -> void:

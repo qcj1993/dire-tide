@@ -84,7 +84,7 @@ func _process(delta: float) -> void:
 	
 	var base_pos = _from.lerp(_to, progress)
 	
-	if _homing > 0.0 and _target != null and _target.is_inside_tree():
+	if _homing > 0.0 and is_instance_valid(_target) and _target.is_inside_tree():
 		var target_pos = _target.global_position
 		var dir_to_target = (target_pos - _current_pos).normalized()
 		if dir_to_target != Vector2.ZERO:

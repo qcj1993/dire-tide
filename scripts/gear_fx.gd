@@ -68,6 +68,11 @@ func _process(delta: float) -> void:
 	_t += delta
 	if delta <= 0.0:
 		return
+	# 一件装备都没有时两层都不画任何东西：跳过每帧两次 queue_redraw。
+	# 开局到首购之间、以及重开后的前几秒，这里是白省的。
+	if _owned.is_empty():
+		_prev_w = global_position
+		return
 
 	# 自己算速度：拖尾必须"只有真的在跑才出现"，
 	# 否则站着不动也堆一串脚印，看起来像脚下糊了个光斑。

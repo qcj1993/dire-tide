@@ -157,9 +157,9 @@ func _burst(p: Vector2) -> void:
 	SkillFx._haze(self, p, SUGAR, radius * 2.3, 0.30, 0.42)
 
 	# 四散糖珠
-	Fx.burst(self, p, SUGAR, 24, 330.0)
-	Fx.burst(self, p + Vector2(0, -26), HOT, 10, 200.0)
-	Fx.smoke(self, p, SYRUP, radius * 0.5)
+	Fx.burst(self, p, SUGAR, 24, 330.0, true)
+	Fx.burst(self, p + Vector2(0, -26), HOT, 10, 200.0, true)
+	Fx.smoke(self, p, SYRUP, radius * 0.5, -50, true)
 
 	# 甩上去的糖珠一颗颗落回地面（重力靠 tween 的加速曲线顶上）
 	for i in range(7):

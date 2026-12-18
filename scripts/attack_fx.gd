@@ -128,6 +128,9 @@ static func _charge(parent: Node, pos: Vector2, color: Color, dur: float,
 ## info = {"kind": "star|cleaver|dart", "color": Color, "glow": Color}
 static func shot(parent: Node, pos: Vector2, dir: Vector2, hero_id: String,
 		info: Dictionary) -> void:
+	# 同屏特效过载时，高频普攻只保留弹道本体（逻辑层已在飞），装饰层让位给技能/Boss
+	if Fx.drop():
+		return
 	if dir.length() < 0.01:
 		dir = Vector2.RIGHT
 	dir = dir.normalized()
@@ -149,6 +152,8 @@ static func shot(parent: Node, pos: Vector2, dir: Vector2, hero_id: String,
 
 
 static func _release_star(parent: Node, pos: Vector2, dir: Vector2, col: Color) -> void:
+	if Fx.drop():
+		return
 	var hot := _hot(col)
 	_flash(parent, pos, hot, 62.0, 0.16, 1.6, 0.55)
 	_slash(parent, pos, dir, hot, 42.0, 1.35, 3.4, 0.15, -0.32, 0.24, 0.26)
@@ -158,6 +163,8 @@ static func _release_star(parent: Node, pos: Vector2, dir: Vector2, col: Color) 
 
 
 static func _release_cleaver(parent: Node, pos: Vector2, dir: Vector2, col: Color) -> void:
+	if Fx.drop():
+		return
 	var hot := _hot(col)
 	_flash(parent, pos + dir * 8.0, hot, 116.0, 0.22, 1.9, 0.68)
 	# 主刀光：宽、长、扫过大半圈
@@ -173,6 +180,8 @@ static func _release_cleaver(parent: Node, pos: Vector2, dir: Vector2, col: Colo
 
 
 static func _release_dart(parent: Node, pos: Vector2, dir: Vector2, col: Color) -> void:
+	if Fx.drop():
+		return
 	var hot := _hot(col)
 	_flash(parent, pos + dir * 8.0, hot, 46.0, 0.13, 1.5, 0.48)
 	# 双线快斩：两条细弧一前一后交叉掠过
@@ -187,6 +196,8 @@ static func _release_dart(parent: Node, pos: Vector2, dir: Vector2, col: Color) 
 # ---------------------------------------------------------------- 命中
 ## 由 game.gd::_on_hit 调用：弹道落到目标身上时的回响。
 static func impact(parent: Node, pos: Vector2, dir: Vector2, info: Dictionary) -> void:
+	if Fx.drop():
+		return
 	if dir.length() < 0.01:
 		dir = Vector2.RIGHT
 	dir = dir.normalized()

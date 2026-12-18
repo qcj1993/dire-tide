@@ -266,7 +266,7 @@ static func _burst_nova(parent: Node, p: Vector2, color: Color) -> void:
 	for i in range(18):
 		var a := TAU * float(i) / 18.0 + randf_range(-0.12, 0.12)
 		Fx.spark(parent, p, Vector2(cos(a), sin(a) * SQ) * randf_range(0.8, 1.3),
-			cold.lightened(0.45))
+			cold.lightened(0.45), true)
 
 	# 余韵：地面留一圈糖渍慢慢褪
 	var scar := _ring(parent, p, Color(color.r, color.g, color.b, 0.0), 150.0, SQ)
@@ -277,7 +277,7 @@ static func _burst_nova(parent: Node, p: Vector2, color: Color) -> void:
 	st.tween_property(scar, "scale", scar.scale * 1.14, 0.55)
 	st.chain().tween_property(scar, "modulate:a", 0.0, 0.45)
 	st.chain().tween_callback(scar.queue_free)
-	Fx.smoke(parent, p, cold, 30.0)
+	Fx.smoke(parent, p, cold, 30.0, -50, true)
 
 
 # ---------------------------------------------------------------- 糖玻璃护盾（球壳）
@@ -380,7 +380,7 @@ static func _burst_shield(parent: Node, p: Vector2, color: Color) -> void:
 
 	# 余韵：储能衰减 → 崩成晶片
 	_after(parent, 0.62, func() -> void:
-		Fx.burst(parent, c, glass, 16, 300.0)
+		Fx.burst(parent, c, glass, 16, 300.0, true)
 		for i in range(9):
 			var a := TAU * float(i) / 9.0 + randf_range(-0.2, 0.2)
 			var d := Vector2(cos(a), sin(a) * 0.74)
@@ -431,12 +431,12 @@ static func _burst_stone(parent: Node, p: Vector2, color: Color) -> void:
 				fork_a, length * randf_range(0.30, 0.52), color.lightened(0.02))
 
 	# 糖块碎粒
-	Fx.burst(parent, p, rock.lightened(0.20), 14, 290.0)
+	Fx.burst(parent, p, rock.lightened(0.20), 14, 290.0, true)
 
 	# 余韵：糖霜薄雾
 	for i in range(3):
 		var off := Vector2(randf_range(-30, 30), randf_range(-6, 8))
-		Fx.smoke(parent, p + off, rock, 22.0)
+		Fx.smoke(parent, p + off, rock, 22.0, -50, true)
 
 
 static func _crack(parent: Node, from: Vector2, angle: float, length: float,
@@ -518,4 +518,4 @@ static func shatter(parent: Node, p: Vector2, color: Color) -> void:
 	for i in range(12):
 		var a := TAU * float(i) / 12.0 + randf_range(-0.16, 0.16)
 		Fx.spark(parent, p, Vector2(cos(a), sin(a) * SQ) * randf_range(1.0, 1.5),
-			hot if i % 2 == 0 else color.lightened(0.35))
+			hot if i % 2 == 0 else color.lightened(0.35), true)

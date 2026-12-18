@@ -137,6 +137,28 @@ Sfx 底噪照播）。三位英雄不是换色——数值与技能参数都真�
   假人掉血 = `atk_dmg()`、打完后无残留弹道；`--atkdemo`（配合 `--hero=<id>` 与 `--cap`）定时对固定假人普攻，用于截图。
 - 截图验收文件名改为百分之一秒精度（`tag_t00.00.png`），方便切出手/飞行/命中帧。
 
+## 特效预算与 Boss 阶段气场
+
+**同屏特效预算**（`scripts/fx.gd`）：高波次刷怪、清场 AoE、连击、Boss 技能同时爆粒子时，一次性节点会堆到两三百个。
+现在所有粒子/光斑/光环工厂都过一套预算，超线只压缩或跳过低优先级，技能与 Boss 的 `prio=true` 仍保留：
+
+- 软线 `SOFT_PARTICLES=20` / `SOFT_NODES=72`：超线后普通发射器粒子按 55% 削（最少 4 粒），`step` 等一次性小件直接跳过；
+- 硬线 `HARD_PARTICLES=36` / `HARD_NODES=128`：普通发射器新发的直接跳过，`Fx.drop()` 让 `AttackFx` 只留弹道本体；
+- 优先级 `HARD_PARTICLES_PRIO=60`（节点上限 `HARD_NODES + PRIO_NODE_SLACK = 156`）：技能/Boss 粒子只缩到 50%（最少 4 粒）不消失；
+- 每个节点 `tree_exiting` 归还计数，`Fx.stats()` 输出 live/peak/thinned/skipped 供探针核对；`DmgText` 同屏上限 24 条（额外 4 条宽限）；
+- 顺手节流：`gear_fx.gd` 无装备时不再每帧重绘，`vat_draw.gd` 液面重绘限 20fps。
+- **真实 bug 修复**：`game.gd::_aoe` 原来边遍历 `creeps` 边在 `_on_kill` 里 `erase`，一次清 14 只只会结算 7 只（漏掉的没糖没死亡特效）；改为遍历 `duplicate()` 副本。
+
+**Boss 阶段气场**（`scripts/boss_aura.gd`，挂在 Boss 脚下的 `z_index=-7` 常驻层，分普通混合雾层 + ADD 光层，不建粒子）：
+
+- 一阶段关闭；二阶段起琥珀色脚下暗雾 + 6 团绕行雾块 + 断成三段旋转外环 + 细内环 + 上升余烬；狂暴换成赤红档（雾更浓、余烬 9 颗更密更高）；
+- 入阶 / 砸地 / 冲锋拖尾 / 急停 / 砸地命中时 `surge()` 把雾与环鼓一下随后回落；Boss 被击杀后 `stop()` 0.56s 线性渐隐并 `set_process(false)`；
+- **冲锋残影**（`BossFx.charge_ghost()`，由 `charge_trail(..., phase2=true)` 调用）：二阶段起冲锋每拍（0.04s）沿路留一尊 Boss 贴图复制体的 ADD 发光剪影（`top_level`、`z_index=-3`、亮度 ≥2 倍、0.27s 淡出回收）；一阶段只留尘与拖痕，不画残影；狂暴时残影更红更亮、拖痕掺余烬色。
+
+**验收**：`--fxprobe` 6 项（A 低负载不削不跳 → B 软线削到 55% → C 硬线跳过且 `step/ring/nova` 让位 → C2 优先级过载仍保留 → D 1.35s 后计数归零 → E 14 怪 nova→stone 清场 `kills=14`，`peak_emit=48≤60`、`peak_nodes=60≤156`、飘字 ≤28）全 PASS；
+`--p2probe` 6 项（一阶段无气场/无残影 → 二阶段真实信号常驻 `phase=1, k>0.5` → 4 拍生成 4 尊 ADD 残影并在 0.45s 内回收 → 狂暴 `phase=2` 且砸地鼓动 `surge 0→1.15` → 击杀后渐隐 `active=false`）全 PASS；
+`--p2demo` 定时演示截图总览 `shots/p2_sheet.png`。
+
 ## 验收开关
 
 所有开关都走 `--` 之后，正常游玩不带参数完全无副作用。
@@ -177,6 +199,9 @@ godot --path . -- --cap=2,8,20 --out=res://shots --tag=run
 --heroprobe       选人界面 + 技能图鉴的几何/交互断言（卡与按钮在安全区且不重叠、三英雄数值/立绘切换、开始/暂停内图鉴流程）
 --atkprobe        三英雄普攻断言：出手动作（swing/lunge 后收→前甩）、弹道 kind/颜色/位移、命中伤害、节点回收
 --atkdemo         静置假人 + 定时普攻，配 --hero=<id> 与 --cap 截出手/飞行/命中
+--fxprobe         同屏特效预算断言：软线削粒/硬线跳过/优先级只缩粒/定时回收归零/14 怪清场峰值与飘字上限
+--p2probe         Boss 阶段气场与冲锋残影断言：一阶段无、二阶段常驻、ADD 残影 0.45s 回收、狂暴换色、击杀渐隐
+--p2demo          一阶段冲锋 → 二阶段气场+火影冲锋 → 狂暴气场定时演示（配 --cap 截图）
 --codex           打开招式说明（配 --menu 截选人上的图鉴；配 --pause 截暂停页上的图鉴）
 ```
 
@@ -272,6 +297,7 @@ godot --path . -- --cap=2,8,20 --out=res://shots --tag=run
 | `scripts/sfx.gd` | 14 个程序化合成音 + 12s 无缝底噪（autoload `Sfx`） |
 | `scripts/arena.gd` | 糖泉危害：预警圈 + 程序化柱体贴图 |
 | `scripts/boss_ai.gd` | 石像 AI：冲锋 / 砸地 / 二阶段 / 狂暴；发拖尾/急停表现信号 |
-| `scripts/boss_fx.gd` | Boss 专属技能特效：砸地/冲锋/阶段变化（`BossFx`） |
+| `scripts/boss_fx.gd` | Boss 专属技能特效：砸地/冲锋/二阶段残影/阶段变化（`BossFx`） |
+| `scripts/boss_aura.gd` | Boss 脚下常驻阶段气场：二阶段琥珀雾+双环+余烬 / 狂暴赤红档 / `surge()` / 击杀渐隐（`BossAura`） |
 | `scripts/telegraph.gd` | 预警圈 + 冲锋走廊（范围、进度、方向） |
-| `scripts/fx.gd` | 粒子与光环。**一次性节点用定时 tween 回收，不依赖 `finished` 信号** |
+| `scripts/fx.gd` | 粒子与光环 + **同屏特效预算**（软/硬线削粒跳过、`prio`、`stats()`）。**一次性节点用定时 tween 回收，不依赖 `finished` 信号** |
